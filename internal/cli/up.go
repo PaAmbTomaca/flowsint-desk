@@ -49,9 +49,15 @@ var upCmd = &cobra.Command{
 		// Señales desde YA: sin esto, un Ctrl+C a mitad del arranque mataba el
 		// proceso dejando el daemon, los contenedores y los datos restaurados
 		// vivos en RAM, y un `backup` (SIGUSR1) lo mataba directamente.
+		// SIGHUP incluido: cerrar la ventana de la terminal (o perder la conexión
+		// ssh) debe guardar y cerrar, no matar la sesión con los datos sin guardar.
 		sigc := make(chan os.Signal, 8)
-		signal.Notify(sigc, syscall.SIGINT, syscall.SIGTERM, syscall.SIGUSR1)
+		signal.Notify(sigc, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP, syscall.SIGUSR1)
 		defer signal.Stop(sigc)
+		// SIGPIPE ignorada: con la salida en una tubería (`up | tee log`), Ctrl+C
+		// mata antes al otro extremo y el siguiente mensaje mataría a `up` a
+		// mitad del cierre. Ignorada, la escritura falla sin más y el cierre sigue.
+		signal.Ignore(syscall.SIGPIPE)
 		host, _ := os.Hostname()
 		boot, _ := run.BootID()
 		// 1b. limpieza de restos de un kill -9 / corte (ANTES de comprobar el puerto,
@@ -73,6 +79,18 @@ var upCmd = &cobra.Command{
 			}
 			dock.StopDaemon(dir)
 		}
+		// ¿hay restos en el directorio actual? Se mira ANTES de registrar esta
+		// sesión, que se registra enseguida (fase "arrancando") para que un
+		// segundo `up`, `down` o un comando de consulta nos vean desde ya y no
+		// nos tomen por restos ni nos borren el directorio.
+		_, statErr := os.Stat(run.Socket(runDir))
+		_, sessErr := session.Read(runDir)
+		hayRestos := statErr == nil || sessErr == nil
+		sess := &session.Session{PID: os.Getpid(), Port: cfg.Port, Started: time.Now().UTC().Format(time.RFC3339),
+			Host: host, BootID: boot, Phase: session.PhaseStarting}
+		if err := session.Write(runDir, sess); err != nil {
+			return err
+		}
 		if g, _ := filepath.Glob("/tmp/flowsint-desk-*.stale"); len(g) > 0 {
 			var propios []string
 			for _, s := range g {
@@ -91,9 +109,7 @@ var upCmd = &cobra.Command{
 				staleDirs = append(staleDirs, s)
 			}
 		}
-		_, statErr := os.Stat(run.Socket(runDir))
-		_, sessErr := session.Read(runDir)
-		if statErr == nil || sessErr == nil {
+		if hayRestos {
 			fmt.Println("· detectados restos de una sesión anterior (kill -9 / corte): se limpian")
 			limpiarDir(runDir)
 			stale := staleName(runDir)
@@ -105,14 +121,15 @@ var upCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
+			if err := session.Write(runDir, sess); err != nil {
+				return err
+			}
 		}
-		// 1c. registrar la sesión desde el principio (fase "arrancando"): un
-		//     segundo `up` se niega en vez de matar a este como si fuera un resto,
-		//     y `down` puede cancelar el arranque.
-		sess := &session.Session{PID: os.Getpid(), Port: cfg.Port, Started: time.Now().UTC().Format(time.RFC3339),
-			Host: host, BootID: boot, Phase: session.PhaseStarting}
-		if err := session.Write(runDir, sess); err != nil {
-			return err
+		// Lo que se puede borrar desde fuera de los restos se borra YA: frase,
+		// secretos y volcados en claro no esperan a que el motor arranque (si
+		// este `up` falla antes —frase mal, puerto ocupado—, no se quedan ahí).
+		for _, s := range staleDirs {
+			scrubStale(s)
 		}
 		var (
 			lista     atomic.Bool // arranque terminado: las señales van al bucle de sesión
@@ -178,12 +195,18 @@ var upCmd = &cobra.Command{
 		}
 		fmt.Println("✔ almacén desbloqueado:", cfg.VaultPath)
 		// 4. bloqueo entre equipos
+		// "armado" antes de tomarlo: una señal justo después no debe dejarlo
+		// tomado (soltar un bloqueo que no es nuestro no hace nada)
+		armado.Store(true)
 		if err := lock.Acquire(cfg.VaultPath, host, os.Getpid(), boot); err != nil {
 			return err
 		}
-		armado.Store(true)
 		fmt.Println("✔ sin bloqueo de otro equipo · bloqueo tomado por", host)
-		defer lock.Release(cfg.VaultPath, host, os.Getpid())
+		defer func() {
+			if err := lock.Release(cfg.VaultPath, host, os.Getpid()); err != nil {
+				fmt.Fprintf(os.Stderr, "aviso: no se pudo soltar el bloqueo del almacén (%v). El otro equipo lo verá ocupado hasta 15 min; allí: `flowsint-desk unlock`.\n", err)
+			}
+		}()
 		// 4b. integridad del almacén, cada verify_every_days: una copia que no se
 		//     comprueba no es una copia. Si falla NO se impide arrancar (los
 		//     datos hacen falta), pero se avisa a gritos.
@@ -296,16 +319,6 @@ var upCmd = &cobra.Command{
 				fmt.Println("✔ socket de Docker filtrado para los enrichers (sin montajes, sin privilegios)")
 			}
 		}
-		for _, stale := range staleDirs {
-			if err := dock.WipeSubdirs(env, stale, "dockerd-data", "dockerd-exec", "rk-state", "neo4j-import"); err != nil {
-				fmt.Fprintln(os.Stderr, "aviso: no se pudo barrer el directorio viejo:", err)
-			} else {
-				_ = os.RemoveAll(stale)
-			}
-		}
-		if len(staleDirs) > 0 {
-			fmt.Println("✔ restos de sesiones anteriores eliminados")
-		}
 		cacheDir, err := dock.CacheDir()
 		if err != nil {
 			return err
@@ -315,6 +328,22 @@ var upCmd = &cobra.Command{
 			return err
 		}
 		fmt.Println("✔ imágenes listas")
+		// barrer lo que queda de sesiones muertas (ficheros de uids mapeados).
+		// Va DESPUÉS de las imágenes: con Docker hace falta la de alpine, y así
+		// sale de la caché verificada en vez de descargarse por su cuenta.
+		barridos := 0
+		for _, stale := range staleDirs {
+			if err := dock.WipeSubdirs(env, stale, "dockerd-data", "dockerd-exec", "rk-state", "neo4j-import"); err != nil {
+				fmt.Fprintln(os.Stderr, "aviso: no se pudo barrer el directorio viejo:", err)
+			} else if err := os.RemoveAll(stale); err != nil {
+				fmt.Fprintln(os.Stderr, "aviso: no se pudo borrar el directorio viejo:", err)
+			} else {
+				barridos++
+			}
+		}
+		if barridos > 0 {
+			fmt.Println("✔ restos de sesiones anteriores eliminados")
+		}
 		digests := dock.ImageDigests(env, cacheDir, images)
 		// ¿este equipo ejecuta las mismas imágenes que crearon el snapshot? Con
 		// etiquetas móviles (latest) torre y portátil pueden divergir, y la API
@@ -371,7 +400,9 @@ var upCmd = &cobra.Command{
 		// 11b. apagado del equipo: inhibidor "delay" de logind + aviso de que el
 		//      apagado empieza, para lanzar el snapshot final con pCloud aún vivo.
 		soltarApagado := func() {}
+		var apagando atomic.Bool // la orden de cierre viene del apagado del equipo
 		if rel, err := watchShutdown(func() {
+			apagando.Store(true)
 			fmt.Println("\n· el equipo se apaga: snapshot final ahora (logind espera)...")
 			select {
 			case loopSig <- syscall.SIGTERM:
@@ -394,10 +425,14 @@ var upCmd = &cobra.Command{
 		// 12. bucle de sesión: snapshot automático cada N min, SIGUSR1 = snapshot
 		//     inmediato, latido del bloqueo cada minuto, SIGINT/SIGTERM = snapshot
 		//     final y cierre ordenado.
-		ultimoBueno := time.Now() // el estado recién restaurado ES el último snapshot
+		ultimoBueno := time.Now()   // el estado recién restaurado ES el último snapshot
+		var cierreFallido time.Time // último intento de cierre cuyo snapshot final falló
 		doSnapshot := func(kind string) error {
-			if !lock.Mine(cfg.VaultPath, host, os.Getpid()) {
-				return fmt.Errorf("el bloqueo del almacén ya no es nuestro (otro equipo lo cogió mientras pCloud sincronizaba, o pCloud no deja leerlo): DEJO DE GUARDAR para no pisar sus datos")
+			// Si el fichero de bloqueo ha desaparecido (un `unlock` por error, un
+			// renombrado de pCloud) se vuelve a tomar: nadie más lo tiene. Si lo
+			// tiene OTRO equipo, no se guarda.
+			if err := lock.Reclaim(cfg.VaultPath, host, os.Getpid(), boot); err != nil {
+				return fmt.Errorf("el bloqueo del almacén no es nuestro (%v): NO se guarda para no pisar los datos de otro equipo", err)
 			}
 			m, err := snap.Build(env, runDir, filepath.Join(runDir, "staging"), digests, kind)
 			if err != nil {
@@ -410,6 +445,7 @@ var upCmd = &cobra.Command{
 				return fmt.Errorf("%s", redactText(err.Error(), redactVals))
 			}
 			ultimoBueno = time.Now()
+			cierreFallido = time.Time{} // un guardado bueno anula el "ya te avisé"
 			_ = os.Remove(finalFailedMarker(runDir))
 			fmt.Printf("✔ snapshot %s guardado (%s, %d nodos, %d rels, %d tablas pg)\n",
 				short(id), kind, m.Neo4jTotalN, m.Neo4jTotalR, len(m.PGRows))
@@ -438,7 +474,6 @@ var upCmd = &cobra.Command{
 		hbTick := time.NewTicker(1 * time.Minute)
 		defer saveTick.Stop()
 		defer hbTick.Stop()
-		var cierreFallido time.Time // último intento de cierre cuyo snapshot final falló
 		for {
 			select {
 			case sig := <-loopSig:
@@ -457,13 +492,21 @@ var upCmd = &cobra.Command{
 					if time.Since(cierreFallido) > closeGrace {
 						cierreFallido = time.Now()
 						_ = os.WriteFile(finalFailedMarker(runDir), nil, 0o600)
-						// si esto era un apagado, no tiene sentido retenerlo más
-						soltarApagado()
+						// Si era un apagado del equipo, no tiene sentido retenerlo
+						// más. Si NO lo era, el inhibidor se conserva: la sesión
+						// sigue y un apagado posterior aún debe avisarnos.
+						if apagando.Load() {
+							soltarApagado()
+						}
 						avisar("final", err)
 						fmt.Fprintf(os.Stderr, "✖ NO se cierra: la sesión SIGUE ABIERTA en http://127.0.0.1:%d para no perder ese trabajo.\n"+
 							"  · Arregla la causa (¿pCloud montado y con sesión?, ¿espacio?, ¿bloqueo?) y repite Ctrl+C o `flowsint-desk down`.\n"+
 							"  · Para cerrar SIN guardar, repite Ctrl+C o `flowsint-desk down` antes de %s.\n",
 							cfg.Port, closeGrace)
+						// Las órdenes de cierre que llegaron MIENTRAS se intentaba
+						// guardar no cuentan como "insistir": el usuario aún no
+						// había visto este aviso. Se descartan.
+						drainClose(loopSig)
 						continue
 					}
 					fmt.Fprintf(os.Stderr, "⚠ el snapshot final ha vuelto a fallar (%v): se cierra SIN guardar, como has pedido. Vale el último snapshot bueno (hace %s).\n",
@@ -482,7 +525,9 @@ var upCmd = &cobra.Command{
 					avisar("auto", err)
 				}
 			case <-hbTick.C:
-				if err := lock.Touch(cfg.VaultPath, host, os.Getpid()); err != nil {
+				if err := lock.Reclaim(cfg.VaultPath, host, os.Getpid(), boot); err != nil {
+					fmt.Println("⚠ el bloqueo del almacén no es nuestro o no se puede leer:", err)
+				} else if err := lock.Touch(cfg.VaultPath, host, os.Getpid()); err != nil {
 					fmt.Println("⚠ latido del bloqueo falló:", err)
 				}
 			}
@@ -516,6 +561,44 @@ func enricherLimits() sockproxy.Limits {
 		}
 	}
 	return l
+}
+
+// drainClose descarta las señales encoladas mientras se intentaba el snapshot
+// final (un segundo Ctrl+C impaciente, el SIGTERM de `down`...). Espera un
+// instante para recoger también las que estén en tránsito.
+func drainClose(ch <-chan os.Signal) {
+	time.Sleep(300 * time.Millisecond)
+	for {
+		select {
+		case <-ch:
+		default:
+			return
+		}
+	}
+}
+
+// scrubStale borra de un directorio de sesión muerta todo lo que contiene
+// datos en claro y se puede borrar desde fuera del motor: frase, secretos,
+// volcados y ficheros de entorno. El resto (estado del motor, con ficheros de
+// uids mapeados) lo barre el motor más adelante.
+func scrubStale(dir string) {
+	if run.Private(dir) != nil {
+		return
+	}
+	for _, f := range []string{"passphrase", "secrets.env", "compose.env", "staging", "restore", "stack",
+		"session.json", "final-failed", "call-export.cypher", "neo4j-export.cypher"} {
+		_ = os.RemoveAll(filepath.Join(dir, f))
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "restic-pass*")); len(m) > 0 {
+		for _, f := range m {
+			_ = os.Remove(f)
+		}
+	}
+	if m, _ := filepath.Glob(filepath.Join(dir, "mig-*")); len(m) > 0 {
+		for _, f := range m {
+			_ = os.Remove(f)
+		}
+	}
 }
 
 // staleName devuelve un nombre único para apartar un directorio de ejecución
