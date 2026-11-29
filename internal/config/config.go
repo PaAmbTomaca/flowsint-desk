@@ -161,12 +161,23 @@ func (c *Config) Save() error {
 	if err := os.MkdirAll(d, 0o700); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(c.Path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	// atómico (temporal + rename): un corte a mitad no deja un fichero vacío,
+	// que se leería como "todo por defecto" (otra ruta de almacén incluida)
+	tmp := c.Path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return toml.NewEncoder(f).Encode(c)
+	if err := toml.NewEncoder(f).Encode(c); err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, c.Path)
 }
 
 func (c *Config) ForgetDue() bool {
