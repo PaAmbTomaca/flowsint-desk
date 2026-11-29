@@ -84,6 +84,7 @@ func imagesSync(cfg *config.Config, cacheDir string, images []string) error {
 	if err != nil {
 		return err
 	}
+	want = dock.Rekey(want, images)
 	have := dock.CachedDigests(cacheDir, images)
 	var pendientes []string
 	for _, img := range images {
@@ -147,6 +148,7 @@ func imagesStatus(cfg *config.Config, cacheDir string, images []string) error {
 		fmt.Println("(no se pudo leer el último snapshot:", err.Error()+")")
 		want = map[string]string{}
 	} else {
+		want = dock.Rekey(want, images)
 		fmt.Println("último snapshot:", quien)
 	}
 	corto := func(ref string) string {

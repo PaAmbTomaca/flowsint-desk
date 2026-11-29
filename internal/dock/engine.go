@@ -154,6 +154,23 @@ func normalize(img string) string {
 	return strings.TrimPrefix(img, "library/")
 }
 
+// Rekey devuelve los valores de m con las claves escritas como en images: el
+// mismo nombre de imagen lleva o no "docker.io/library/" según el motor que
+// lo anotó, y quien busque por el nombre local no lo encontraría.
+func Rekey(m map[string]string, images []string) map[string]string {
+	n := map[string]string{}
+	for k, v := range m {
+		n[normalize(k)] = v
+	}
+	out := map[string]string{}
+	for _, img := range images {
+		if v, ok := n[normalize(img)]; ok {
+			out[img] = v
+		}
+	}
+	return out
+}
+
 // safeRunDir: solo se borra dentro de un directorio de ejecución de la CLI.
 func safeRunDir(p string) bool {
 	return strings.HasPrefix(filepath.Clean(p), "/tmp/flowsint-desk-") && !strings.Contains(p, "..")
