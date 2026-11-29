@@ -27,6 +27,9 @@ sudo apt-get update -qq
 PKGS=$(echo "${CMD#sudo apt install }" | tr ' ' '\n' | grep -v -x -e docker.io -e docker-compose | tr '\n' ' ')
 sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $PKGS
 
+echo "== versión del motor con la que se prueba"
+"$ENGINE" --version
+
 echo "== asistente completo (primer equipo): requisitos, almacén, imágenes y prueba de humo"
 FRASE="frase-de-prueba-del-ci-1234"
 set +e
@@ -55,7 +58,14 @@ VAULT="$HOME/vault-e2e"
 LOG="$HOME/up-e2e.log"
 fallo() { echo "FALLO: $1"; [ -f "$LOG" ] && tail -40 "$LOG"; exit 1; }
 vivos() { ps -u "$(id -u)" -o pid=,args= | grep -E 'conmon|pasta|aardvark-dns|catatonit|podman|rootlesskit|dockerd|containerd|slirp4netns' | grep -v -e grep -e 'e2e.sh' || true; }
-nsnaps() { printf '%s\n' "$FRASE" | "$BIN" snapshots 2>/dev/null | grep -c 'tipo=' || true; }
+# cuenta snapshots; si el comando falla, la prueba falla (un 0 por error haría
+# pasar comparaciones que no han comprobado nada)
+nsnaps() {
+  _out=$(printf '%s\n' "$FRASE" | "$BIN" snapshots 2>&1) || { echo "$_out" >&2; echo "FALLO: no se pudieron listar los snapshots" >&2; return 1; }
+  echo "$_out" | grep -c 'tipo=' || true
+}
+# tras un cierre no debe quedar NADA de la CLI en /tmp (tampoco un .stale)
+tmp_limpio() { if ls -d /tmp/flowsint-desk-* 2>/dev/null; then fallo "quedan restos en /tmp tras $1"; fi; }
 arrancar() {
   : > "$LOG"
   printf '%s\n' "$FRASE" | "$BIN" up > "$LOG" 2>&1 &
@@ -82,6 +92,7 @@ kill -9 "$UP"; wait "$UP" 2>/dev/null || true
 "$BIN" down </dev/null || fallo "down tras kill -9 devolvió error"
 sleep 3
 [ ! -e "$RUN" ] || fallo "down no borró el directorio de ejecución tras kill -9"
+tmp_limpio "kill -9 + down"
 [ -z "$(vivos)" ] || { vivos; fallo "quedaron procesos del motor tras kill -9 + down"; }
 [ ! -e "$VAULT/flowsint-desk.lock.json" ] || fallo "down no soltó el bloqueo de la sesión muerta"
 
@@ -105,14 +116,29 @@ N=$(nsnaps)
 wait "$UP" 2>/dev/null || true
 sleep 3
 [ ! -e "$RUN" ] || fallo "quedó el directorio de ejecución tras el cierre"
+tmp_limpio "el cierre"
 [ -z "$(vivos)" ] || { vivos; fallo "quedaron procesos del motor tras el cierre"; }
-[ "$(nsnaps)" -gt "$N" ] || fallo "al recuperar el almacén no se guardó el snapshot final"
-[ ! -e "$RUN" ] || fallo "un comando de consulta (snapshots) dejó un directorio en /tmp"
+grep -q 'guardado (final' "$LOG" || fallo "up no dice haber guardado el snapshot final"
+M=$(nsnaps)
+[ "$M" -gt "$N" ] || fallo "al recuperar el almacén no se guardó el snapshot final ($N → $M)"
+tmp_limpio "un comando de consulta (snapshots)"
+
+echo "== caso 4b: cerrar la terminal (SIGHUP) → guarda y cierra, no mata la sesión"
+arrancar || fallo "up no arrancó"
+N=$(nsnaps)
+kill -HUP "$UP"
+wait "$UP" 2>/dev/null || true
+sleep 3
+grep -q 'guardado (final' "$LOG" || fallo "con SIGHUP no se guardó el snapshot final"
+M=$(nsnaps)
+[ "$M" -gt "$N" ] || fallo "con SIGHUP no apareció el snapshot final ($N → $M)"
+tmp_limpio "SIGHUP"
+[ -z "$(vivos)" ] || { vivos; fallo "quedaron procesos del motor tras SIGHUP"; }
 
 echo "== caso 5: segunda copia (mirror)"
 printf '%s\n' "$FRASE" | "$BIN" mirror --to "$HOME/mirror-e2e" || fallo "mirror falló"
-printf '%s\n' "$FRASE" | "$BIN" mirror | grep -q 'segunda copia al día' || fallo "el segundo mirror no fue incremental"
-printf '%s\n' "$FRASE" | "$BIN" status </dev/null | grep -q 'segunda copia: ' || true
+printf '%s\n' "$FRASE" | "$BIN" mirror | grep -q 'segunda copia al día' || fallo "el segundo mirror no funcionó sobre la copia ya creada"
+printf '%s\n' "$FRASE" | "$BIN" status | grep -q "segunda copia: $HOME/mirror-e2e" || fallo "status no muestra la segunda copia configurada"
 
 echo "== caso 6: SEGUNDO equipo sobre el mismo almacén → se conecta sin crear nada"
 N=$(nsnaps)
@@ -122,9 +148,10 @@ tail -25 "$HOME/setup2.log"
 [ "$RC" -eq 0 ] || fallo "setup en el segundo equipo falló"
 grep -q 'SEGUNDO equipo' "$HOME/setup2.log" && grep -q 'conectado al almacén existente' "$HOME/setup2.log" || fallo "no se detectó el segundo equipo"
 unset FLOWSINT_DESK_CONFIG_DIR
-[ "$(nsnaps)" -eq "$N" ] || fallo "el segundo equipo creó snapshots en el almacén ($N → $(nsnaps))"
+M=$(nsnaps)
+[ "$M" -eq "$N" ] || fallo "el segundo equipo creó snapshots en el almacén ($N → $M)"
 
 sleep 3
 if ls -d /tmp/flowsint-desk-* 2>/dev/null; then fallo "quedan restos en /tmp al final"; fi
 [ -z "$(vivos)" ] || { vivos; fallo "quedan procesos del motor al final"; }
-echo "== E2E OK con $ENGINE (ciclo completo + 6 casos feos)"
+echo "== E2E OK con $ENGINE (ciclo completo + 7 casos feos)"

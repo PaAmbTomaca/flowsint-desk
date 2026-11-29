@@ -65,6 +65,8 @@ done
 if command -v dockerd >/dev/null 2>&1; then echo "  OK   dockerd presente"; else echo "  FALTA dockerd (el paquete de docker no lo trae)"; fail=1; fi
 
 echo "== 4. la CLI se niega como root"
-if "$BIN" version >/dev/null 2>&1; then echo "  FALTA rechazo a root"; fail=1; else echo "  OK   se niega con euid=0"; fi
+if "$BIN" version >/tmp/root.out 2>&1; then echo "  FALTA rechazo a root"; fail=1
+elif grep -q "NUNCA se ejecuta como root" /tmp/root.out; then echo "  OK   se niega con euid=0"
+else echo "  FALTA el mensaje de rechazo a root"; cat /tmp/root.out; fail=1; fi
 
 [ "$fail" -eq 0 ] && echo "== RESULTADO: OK en ${PRETTY_NAME:-$ID}" || { echo "== RESULTADO: FALLOS en ${PRETTY_NAME:-$ID}"; exit 1; }

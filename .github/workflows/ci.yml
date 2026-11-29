@@ -1,6 +1,6 @@
-# Build + vet + test en cada push/PR, y comprobación real por distribución.
-# No levanta Flowsint: la batería de aceptación (ENCARGO.md §7) y `selftest`
-# se ejecutan en la máquina, con Docker rootless de verdad.
+# Build + vet + test en cada push/PR, comprobación de requisitos por
+# distribución (job distro) y ciclo completo con Flowsint, restic y motor de
+# contenedores reales, con Docker y con Podman (job e2e).
 name: ci
 
 on:
