@@ -268,9 +268,10 @@ func Forget(e Env, keepHourly, keepDaily, keepMonthly int, prune bool) (string, 
 }
 
 type Key struct {
-	ID   string `json:"id"`
-	User string `json:"user_name"`
-	Host string `json:"host_name"`
+	ID      string `json:"id"`
+	User    string `json:"userName"`
+	Host    string `json:"hostName"`
+	Current bool   `json:"current"` // la clave con la que se ha abierto el repo
 }
 
 // KeyList lista las claves del repo.
