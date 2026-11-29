@@ -27,6 +27,7 @@ import (
 	"net/http/httputil"
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -94,11 +95,27 @@ func Start(listenPath, upstreamSock string, denyAll bool, limits Limits, logf fu
 	}
 	p.srv = &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if reason := p.check(r); reason != "" {
-			p.logf(fmt.Sprintf("socket Docker: DENEGADO %s %s (%s)", r.Method, r.URL.Path, reason))
+			// %q: la ruta la elige quien llama; sin comillas podría colar
+			// secuencias de escape en la terminal donde corre `up`
+			p.logf(fmt.Sprintf("socket Docker: DENEGADO %s %q (%s)", r.Method, r.URL.Path, reason))
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusForbidden)
 			_ = json.NewEncoder(w).Encode(map[string]string{"message": "flowsint-desk: operación de Docker no permitida: " + reason})
 			return
+		}
+		// Solo el create lleva cuerpo (ya validado y reescrito). En el resto
+		// no hace falta ninguno y no se reenvía: lo que no se ha validado no
+		// llega al motor (versiones antiguas aceptaban un HostConfig en el
+		// start; el pull puede leer parámetros de un cuerpo de formulario).
+		if versionPrefix.ReplaceAllString(r.URL.Path, "") != "/containers/create" {
+			if r.Body != nil {
+				_ = r.Body.Close()
+			}
+			r.Body = http.NoBody
+			r.ContentLength = 0
+			r.TransferEncoding = nil
+			r.Header.Del("Content-Length")
+			r.Header.Del("Content-Type")
 		}
 		rp.ServeHTTP(w, r)
 	})}
@@ -126,6 +143,9 @@ func (p *Proxy) check(r *http.Request) string {
 	if raw := strings.ToLower(r.URL.EscapedPath()); strings.Contains(r.URL.Path, "..") ||
 		strings.Contains(raw, "%2f") || strings.Contains(raw, "%5c") || strings.Contains(r.URL.Path, "//") {
 		return "ruta no permitida"
+	}
+	if v := versionPrefix.FindString(r.URL.Path); v != "" && oldAPI(v) {
+		return "versión de la API demasiado antigua"
 	}
 	path := versionPrefix.ReplaceAllString(r.URL.Path, "")
 	switch {
@@ -155,6 +175,11 @@ func (p *Proxy) check(r *http.Request) string {
 		body, err = harden(body, p.limits)
 		if err != nil {
 			return "cuerpo JSON inválido"
+		}
+		// se valida OTRA VEZ lo que de verdad se envía: la decisión se toma
+		// sobre los mismos bytes que va a leer el motor
+		if reason := checkHardened(body); reason != "" {
+			return reason
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
 		r.ContentLength = int64(len(body))
@@ -186,7 +211,7 @@ var hostConfigAllowed = map[string]bool{
 	"NanoCpus": true, "CpuShares": true, "CpuPeriod": true, "CpuQuota": true, "PidsLimit": true,
 	"ShmSize": true, "Ulimits": true, "Dns": true, "DnsOptions": true, "DnsSearch": true,
 	"ExtraHosts": true, "ConsoleSize": true, "LogConfig": true, "Tmpfs": true,
-	"RestartPolicy": true, "CapDrop": true, "MaskedPaths": true, "ReadonlyPaths": true,
+	"RestartPolicy": true, "CapDrop": true,
 	"PidMode": true, "IpcMode": true, "UTSMode": true, "UsernsMode": true, "CgroupnsMode": true,
 	"Isolation": true, "OomScoreAdj": true,
 }
@@ -202,7 +227,31 @@ func emptyJSON(v json.RawMessage) bool {
 
 // checkCreate valida el JSON de POST /containers/create: nada que dé acceso
 // al host, a la red local o a otros contenedores.
-func checkCreate(body []byte) string {
+func checkCreate(body []byte) string { return checkBody(body, false) }
+
+// checkHardened valida un cuerpo que ya pasó por harden: lo mismo, admitiendo
+// la única opción de seguridad que harden añade.
+func checkHardened(body []byte) string { return checkBody(body, true) }
+
+func checkBody(body []byte, hardened bool) string {
+	// El proxy y el motor tienen que leer LO MISMO. El decodificador de JSON
+	// de Go casa los campos sin distinguir mayúsculas y, con claves repetidas,
+	// se queda con la última: "HOSTCONFIG" o un segundo "HostConfig" harían
+	// que aquí se validase una cosa y el motor aplicase otra. Se rechaza.
+	if reason := strictJSON(body); reason != "" {
+		return reason
+	}
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(body, &top); err != nil {
+		return "cuerpo JSON inválido"
+	}
+	for k := range top {
+		for _, exact := range []string{"HostConfig", "NetworkingConfig"} {
+			if k != exact && strings.EqualFold(k, exact) {
+				return "clave no permitida: " + strconv.Quote(k) + " (se escribe " + exact + ")"
+			}
+		}
+	}
 	var c struct {
 		HostConfig       map[string]json.RawMessage
 		NetworkingConfig struct {
@@ -213,6 +262,9 @@ func checkCreate(body []byte) string {
 		return "cuerpo JSON inválido"
 	}
 	for k, v := range c.HostConfig {
+		if hardened && k == "SecurityOpt" && string(v) == `["no-new-privileges"]` {
+			continue
+		}
 		if !hostConfigAllowed[k] && !emptyJSON(v) {
 			return "opción no permitida para un enricher: HostConfig." + k
 		}
@@ -228,6 +280,19 @@ func checkCreate(body []byte) string {
 	for _, k := range []string{"PidMode", "IpcMode", "UTSMode", "UsernsMode", "CgroupnsMode"} {
 		if v := str(k); v != "" && v != "private" {
 			return k + " no permitido (" + v + "): no se comparten namespaces"
+		}
+	}
+	// los logs del contenedor, a fichero dentro del motor (tmpfs): ni al
+	// diario del sistema (disco, en claro) ni a un servidor de fuera
+	if lc := c.HostConfig["LogConfig"]; !emptyJSON(lc) {
+		var l struct{ Type string }
+		if err := json.Unmarshal(lc, &l); err != nil {
+			return "LogConfig inválido"
+		}
+		switch l.Type {
+		case "", "json-file", "k8s-file", "none":
+		default:
+			return "controlador de logs no permitido (" + l.Type + ")"
 		}
 	}
 	if rp := c.HostConfig["RestartPolicy"]; !emptyJSON(rp) {
@@ -262,27 +327,121 @@ func harden(body []byte, lim Limits) ([]byte, error) {
 	if err := json.Unmarshal(body, &c); err != nil {
 		return nil, err
 	}
-	hc := map[string]json.RawMessage{}
+	in := map[string]json.RawMessage{}
 	if raw, ok := c["HostConfig"]; ok && !emptyJSON(raw) {
-		if err := json.Unmarshal(raw, &hc); err != nil {
+		if err := json.Unmarshal(raw, &in); err != nil {
 			return nil, err
+		}
+	}
+	// Solo se reenvían las claves de la lista, escritas tal cual. Las demás
+	// ya se validó que venían vacías: quitarlas equivale al valor por defecto
+	// y evita sorpresas (una clave en otra caja que pise a las de abajo, o un
+	// "[]" que el motor entienda distinto que "no viene").
+	hc := map[string]json.RawMessage{}
+	for k, v := range in {
+		if hostConfigAllowed[k] {
+			hc[k] = v
 		}
 	}
 	hc["CapDrop"] = json.RawMessage(`["ALL"]`)
 	hc["SecurityOpt"] = json.RawMessage(`["no-new-privileges"]`)
 	hc["Privileged"] = json.RawMessage(`false`)
-	if lim.MemoryBytes > 0 && emptyJSON(hc["Memory"]) {
-		hc["Memory"] = json.RawMessage(fmt.Sprint(lim.MemoryBytes))
+	// los topes son máximos: el contenedor puede pedir menos, nunca más ni
+	// "sin límite" (0 o negativo)
+	clamp := func(key string, max int64) {
+		if max <= 0 {
+			return
+		}
+		var n int64
+		if err := json.Unmarshal(hc[key], &n); err != nil || n <= 0 || n > max {
+			hc[key] = json.RawMessage(strconv.FormatInt(max, 10))
+		}
 	}
-	if lim.Pids > 0 && emptyJSON(hc["PidsLimit"]) {
-		hc["PidsLimit"] = json.RawMessage(fmt.Sprint(lim.Pids))
-	}
+	clamp("Memory", lim.MemoryBytes)
+	clamp("PidsLimit", lim.Pids)
 	out, err := json.Marshal(hc)
 	if err != nil {
 		return nil, err
 	}
 	c["HostConfig"] = out
 	return json.Marshal(c)
+}
+
+// oldAPI: prefijo de versión anterior a v1.24 (la mínima de los motores
+// actuales). Las antiguas tenían semánticas que este filtro no contempla.
+func oldAPI(prefix string) bool {
+	parts := strings.SplitN(strings.TrimPrefix(prefix, "/v"), ".", 2)
+	if len(parts) != 2 {
+		return true
+	}
+	major, e1 := strconv.Atoi(parts[0])
+	minor, e2 := strconv.Atoi(parts[1])
+	if e1 != nil || e2 != nil {
+		return true
+	}
+	return major < 1 || (major == 1 && minor < 24)
+}
+
+// strictJSON recorre el cuerpo entero y rechaza, a cualquier nivel, dos
+// claves que sean la misma sin distinguir mayúsculas. Devuelve "" si vale.
+func strictJSON(body []byte) string {
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.UseNumber()
+	if reason := strictValue(dec, 0); reason != "" {
+		return reason
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return "cuerpo JSON inválido"
+	}
+	return ""
+}
+
+func strictValue(dec *json.Decoder, depth int) string {
+	if depth > 64 {
+		return "cuerpo JSON demasiado anidado"
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return "cuerpo JSON inválido"
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return ""
+	}
+	switch d {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return "cuerpo JSON inválido"
+			}
+			k, ok := kt.(string)
+			if !ok {
+				return "cuerpo JSON inválido"
+			}
+			f := strings.ToLower(k)
+			if seen[f] {
+				return "clave repetida en el JSON: " + strconv.Quote(k)
+			}
+			seen[f] = true
+			if reason := strictValue(dec, depth+1); reason != "" {
+				return reason
+			}
+		}
+	case '[':
+		for dec.More() {
+			if reason := strictValue(dec, depth+1); reason != "" {
+				return reason
+			}
+		}
+	default:
+		return "cuerpo JSON inválido"
+	}
+	if _, err := dec.Token(); err != nil {
+		return "cuerpo JSON inválido"
+	}
+	return ""
 }
 
 // rememberCreated anota el Id de cada contenedor creado con éxito.
