@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
 
 	"flowsint-desk/internal/config"
 	"flowsint-desk/internal/passphrase"
@@ -66,7 +69,7 @@ func unlockStore(cfg *config.Config, runDir, passFile string) (store.Env, error)
 		}
 		_ = os.Remove(passFile)
 		if err == nil {
-			return se, fmt.Errorf("el almacén %s no tiene repositorio restic todavía: ejecuta `flowsint-desk init`", cfg.VaultPath)
+			return se, fmt.Errorf("no veo un repositorio en el almacén %s. Si ya lo usabas: ¿está pCloud Drive montado, con la sesión iniciada y sincronizado? Si es la primera vez en este equipo: `flowsint-desk setup`", cfg.VaultPath)
 		}
 		if errors.Is(err, store.ErrWrongPassword) && origen != origenPrompt {
 			fmt.Fprintf(os.Stderr, "aviso: la frase guardada en %s no abre este almacén; tecléala\n", origen)
@@ -128,6 +131,20 @@ func openStore(cfg *config.Config, runDir string) (store.Env, func(), error) {
 func tidyRunDir(runDir string) {
 	if s, err := session.Read(runDir); err == nil && s.Alive() {
 		return
+	}
+	// restos de comandos interrumpidos (Ctrl+C a mitad): su fichero de frase
+	// y su directorio de comprobación, si el proceso que los creó ya no existe
+	for _, pat := range []string{"restic-pass.*", "verify.*"} {
+		m, _ := filepath.Glob(filepath.Join(runDir, pat))
+		for _, f := range m {
+			pid, err := strconv.Atoi(strings.TrimPrefix(filepath.Ext(f), "."))
+			if err != nil || pid <= 1 || pid == os.Getpid() {
+				continue
+			}
+			if syscall.Kill(pid, 0) == syscall.ESRCH {
+				_ = os.RemoveAll(f)
+			}
+		}
 	}
 	entries, err := os.ReadDir(runDir)
 	if err != nil {
