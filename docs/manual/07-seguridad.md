@@ -48,7 +48,7 @@ Son del sistema, no de la CLI. `doctor` avisa de las dos primeras.
 | **Hibernar** | Suspender a disco escribe toda la RAM en el disco | Cierra la sesión antes |
 | **`/tmp` en disco** | Entonces nada está en RAM | La CLI se niega a arrancar |
 | **Volcados de memoria** | Un proceso que se cae puede dejar su memoria en disco | La CLI y los contenedores lo tienen desactivado (`core=0`); `selftest` lo comprueba |
-| **El diario del sistema** | Podman manda por defecto los logs de los contenedores al diario, que está en disco | La CLI los fuerza a fichero dentro de la tmpfs |
+| **El diario del sistema** | Podman manda por defecto los logs de los contenedores al diario, que está en disco | La CLI los fuerza a fichero dentro de la tmpfs (con tope de 10 MB por contenedor), y el socket filtrado no deja a un enricher elegir otro destino |
 
 ## El socket filtrado
 
@@ -64,10 +64,19 @@ recibe el socket real, sino uno que atiende la propia CLI y que:
   en la red de las bases de datos;
 - acepta solo una lista de opciones conocidas: una opción nueva del motor se
   deniega por defecto;
+- decide sobre **exactamente lo que va a leer el motor**: rechaza un cuerpo
+  con claves repetidas, o iguales salvo por mayúsculas, a cualquier nivel
+  (`HostConfig` y `NetworkingConfig` solo valen escritas así); al motor solo le
+  reenvía las opciones de la lista y vuelve a validar el cuerpo ya reescrito;
+- solo admite logs a fichero dentro del motor (`json-file`, `k8s-file`,
+  `none`): ni al diario del sistema ni a un servidor de fuera;
+- no reenvía ningún cuerpo en las peticiones que no son crear un contenedor, y
+  rechaza las versiones de la API anteriores a la 1.24;
 - solo deja operar sobre contenedores creados a través de él: los de Postgres y
   Neo4j no se pueden ni inspeccionar;
 - crea cada contenedor sin capacidades, sin poder ganar privilegios y, si el
-  sistema lo permite, con tope de memoria (2 GiB) y de procesos;
+  sistema lo permite, con un máximo de memoria (2 GiB) y de procesos: el
+  contenedor puede pedir menos, pero "sin límite" o más se rebaja al máximo;
 - registra cada denegación, sin el contenido.
 
 `selftest` lo prueba de verdad en tu máquina: lanza un enricher y tres abusos.

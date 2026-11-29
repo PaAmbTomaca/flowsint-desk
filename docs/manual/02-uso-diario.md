@@ -24,11 +24,13 @@ Qué hace, en orden, y qué verás:
 La terminal se queda ocupada: es la sesión. Mientras está abierta:
 
 - guarda un snapshot **cada 10 minutos** (`save_interval_min`);
-- renueva el bloqueo del almacén cada minuto;
+- renueva el bloqueo del almacén cada minuto (y, si el fichero de bloqueo ha
+  desaparecido, lo vuelve a tomar);
 - una vez al día aplica la retención (borra snapshots viejos).
 
 Para abrir desde un snapshot anterior: `flowsint-desk up --snapshot ID` (ver los
-ID con `flowsint-desk snapshots`).
+ID con `flowsint-desk snapshots`; solo se admite el ID, de 8 a 64 caracteres
+hexadecimales).
 
 ## Guardar ya
 
@@ -49,10 +51,14 @@ flowsint-desk down
 Hace un snapshot final, actualiza la segunda copia si la tienes configurada y
 el disco está conectado, para los contenedores y borra todo lo que había en RAM.
 
+**Cerrar la ventana de la terminal** (o perder la conexión ssh) hace lo mismo:
+`up` recibe SIGHUP y lo trata como "guarda y cierra", no muere con lo que
+hubiera sin guardar.
+
 ### Si el snapshot final falla, no se cierra
 
 Es deliberado. Si al cerrar no puede guardar (pCloud desmontado o sin sesión,
-sin espacio, el bloqueo ya no es tuyo), **la sesión sigue abierta**:
+sin espacio, el bloqueo lo tiene otro equipo), **la sesión sigue abierta**:
 
 ```
 ✖ NO se cierra: la sesión SIGUE ABIERTA en http://127.0.0.1:5273 para no perder ese trabajo.
@@ -64,6 +70,11 @@ desde el último snapshot bueno. Opciones:
 1. Arregla la causa (casi siempre: abrir pCloud) y repite Ctrl+C o `down`.
 2. Si de verdad quieres cerrar **sin guardar**, repite Ctrl+C o `down` antes de
    2 minutos. Vale el último snapshot bueno; el mensaje te dice de hace cuánto es.
+
+Solo cuenta como "repetir" lo que pidas **después** de ver ese aviso: las
+órdenes de cierre que lleguen mientras todavía se intenta guardar (un segundo
+Ctrl+C impaciente) se descartan. Y si entre medias se guarda bien un snapshot
+(el automático, o `backup`), el plazo de 2 minutos vuelve a empezar.
 
 ## Ver cómo va
 
@@ -123,7 +134,8 @@ Si el otro equipo se quedó colgado o se apagó de golpe, su bloqueo caduca a lo
 flowsint-desk unlock --force
 ```
 
-Solo si estás seguro de que ese equipo no está trabajando. El bloqueo es una
+(Para un bloqueo ya caducado basta `flowsint-desk unlock`; `--force` lo quita
+aunque sea reciente y pide escribir `SI`.) Solo si estás seguro de que ese equipo no está trabajando. El bloqueo es una
 protección para una persona con dos equipos, no para dos personas a la vez:
 pCloud no garantiza que los dos vean el mismo fichero en el mismo instante.
 
@@ -140,7 +152,8 @@ cierra y ejecuta `flowsint-desk images sync` para igualarlas.
 
 ## Si algo se quedó colgado
 
-Sesión muerta a medias (se cerró la terminal de golpe, `kill -9`, cuelgue):
+Sesión muerta a medias (`kill -9`, cuelgue; cerrar la terminal ya no la mata:
+guarda y cierra):
 
 ```bash
 flowsint-desk down
@@ -148,7 +161,9 @@ flowsint-desk down
 
 Sin proceso `up` vivo, `down` desmonta lo que quedó en RAM (contenedores,
 motor, datos descifrados) y suelta el bloqueo. Si no lo haces, el siguiente
-`up` lo limpia solo antes de arrancar. Lo trabajado después del último snapshot
+`up` lo limpia solo antes de arrancar: lo que quedó en claro (frase, secretos,
+volcados) se borra nada más empezar, y el estado del motor, una vez cargadas
+las imágenes. Lo trabajado después del último snapshot
 de esa sesión no es recuperable.
 
 Más casos en [Problemas frecuentes](06-problemas.md).

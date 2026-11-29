@@ -35,7 +35,7 @@ mismas garantías.
 | | Docker rootless | Podman rootless |
 |---|---|---|
 | Paquetes | docker, compose, rootlesskit, slirp4netns, fuse-overlayfs + un script | podman, aardvark-dns, passt |
-| Daemon | uno por sesión | ninguno |
+| Daemon | uno por sesión | ninguno (durante la sesión corre un proceso `podman system service`, solo como socket para los enrichers) |
 | Limpieza al cerrar | contenedor auxiliar | directa, funciona aunque todo haya muerto |
 | Madurez en este proyecto | con el que se construyó | añadido después; probado en CI con Podman 5.7 |
 
@@ -53,13 +53,17 @@ Para fijarlo sin que pregunte: `flowsint-desk setup --engine podman`.
 
 `setup` ejecuta los chequeos de `doctor` e instala solo lo que puede:
 
-- **restic**: binario oficial a `~/.local/bin`, verificado contra el
-  `SHA256SUMS` de la release.
-- **Docker rootless, en Arch/CachyOS**: `rootlesskit`, `slirp4netns` y
-  `fuse-overlayfs` desde el paquete oficial, **verificando su firma** con el
-  llavero de paquetes del sistema. Sin firma válida no se instala.
+- **restic**: binario oficial (el de la arquitectura del equipo) a
+  `~/.local/bin`, verificado contra el `SHA256SUMS` de la release.
+- **Docker rootless, en Arch/CachyOS** (solo x86_64): `rootlesskit`,
+  `slirp4netns` y `fuse-overlayfs` desde el paquete oficial, **verificando su
+  firma** con el llavero de paquetes del sistema. Sin firma válida no se instala.
 - **`dockerd-rootless.sh`**: el del paquete de Docker si existe; si no, el de
-  moby en la etiqueta de la misma versión que tu Docker.
+  moby en la etiqueta de la misma versión que tu Docker. Si tampoco existe esa
+  etiqueta, `doctor --fix` baja el de la rama `master` de moby (**sin fijar**;
+  lo avisa), y esa copia en `~/.local/bin` tapa a la del paquete. Mejor instala
+  antes la línea de `doctor --packages`; o, si ya ocurrió, instala el paquete
+  y borra `~/.local/bin/dockerd-rootless.sh`.
 
 Para el resto te da **una línea** con los paquetes de tu distribución. También
 puedes pedirla tú:
@@ -104,18 +108,27 @@ encuentre ahí:
 - **Almacén con datos → segundo equipo.** Te pide la frase **una** vez, la
   comprueba y conecta el equipo. **No crea ni modifica nada** en el almacén.
 
+Antes de **crear** un almacén, `init` mira si este equipo ya trabajaba con uno
+(frase en el llavero, configuración que ya ha guardado o comprobado un almacén,
+carpeta no vacía) o si el repositorio existe pero no se ve ningún snapshot. En
+esos casos lo más probable es que pCloud no esté montado o no haya terminado de
+sincronizar, y te pide escribir `NUEVO` para seguir; sin terminal, se niega.
+**Si ya tenías datos, no escribas `NUEVO`**: monta pCloud y repite. `init`
+también se niega si hay una sesión abierta, y la configuración solo se guarda
+cuando el almacén se ha abierto o creado.
+
 La frase de paso es la **única llave** de todo. Mínimo 8 caracteres; avisa por
 debajo de 16. Usa 5 o 6 palabras al azar. Si la pierdes, no hay recuperación.
 
 Te ofrecerá recordarla en el llavero del sistema. Si dices que sí, no se deja
-ninguna copia en RAM; si dices que no, se guarda en la tmpfs solo hasta el
-primer `up`.
+ninguna copia en RAM; si dices que no, se guarda en la tmpfs hasta que se
+cierre la primera sesión o se reinicie el equipo.
 
 Si no usas pCloud Drive o no lo detecta: `flowsint-desk setup --vault /ruta`.
 
 ## Paso 3 · Imágenes
 
-Descarga las seis imágenes a `~/.cache/flowsint-desk/images` para que el primer
+Descarga las imágenes (seis con Docker, cinco con Podman) a `~/.cache/flowsint-desk/images` para que el primer
 arranque no tarde. En un **segundo equipo** descarga primero las mismas que usó
 el equipo que guardó por última vez (por digest), para que los dos ejecuten
 exactamente la misma versión de Flowsint.

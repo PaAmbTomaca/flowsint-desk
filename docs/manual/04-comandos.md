@@ -32,7 +32,7 @@ aviso. Cada fallo trae su `→ arreglar`.
 
 | Opción | Efecto |
 |--------|--------|
-| `--fix` | Arregla lo que no necesita sudo |
+| `--fix` | Arregla lo que no necesita sudo. restic se baja para la arquitectura del equipo; la extracción de paquetes de Arch solo existe para x86_64 |
 | `--packages` | Imprime una sola línea que instala todos los paquetes del sistema necesarios en esta distribución y con este motor |
 
 ### `init`
@@ -44,6 +44,12 @@ flowsint-desk init [--vault RUTA]
 Configura el almacén. Almacén vacío: lo crea (frase dos veces, secretos, primer
 snapshot). Almacén con snapshots: conecta el equipo sin crear nada (frase una
 vez).
+
+Se niega si hay una sesión abierta. Antes de **crear** un almacén, si este
+equipo da señales de haber usado ya uno (frase en el llavero, `last_*` en la
+configuración, carpeta no vacía) o el repositorio existe pero no se ve ningún
+snapshot, exige escribir `NUEVO`; sin terminal, se niega. La configuración se
+guarda solo cuando el almacén se ha abierto o creado.
 
 ### `engine`
 
@@ -68,7 +74,10 @@ flowsint-desk images [pull|update|sync]
 | `update` | Vuelve a descargar todas las etiquetas: actualización deliberada de Flowsint |
 | `sync` | Descarga **por digest** las del último snapshot: deja este equipo igual que el que guardó |
 
-`pull`, `update` y `sync` necesitan que no haya sesión abierta.
+`pull`, `update` y `sync` necesitan que no haya sesión abierta. La tabla y
+`sync` casan los nombres de imagen entre motores (con o sin
+`docker.io/library/`), así que valen aunque el snapshot lo guardara un equipo
+con el otro motor.
 
 ### `selftest`
 
@@ -77,8 +86,8 @@ flowsint-desk selftest [--skip-enrichers]
 ```
 
 Ciclo completo real con un almacén desechable en la tmpfs y una frase
-aleatoria. No toca tus datos, tu configuración ni tu llavero. Comprueba, en
-orden:
+aleatoria. No toca tus datos, tu configuración ni tu llavero, y no hereda
+`mirror_path`: la segunda copia de verdad no se toca. Comprueba, en orden:
 
 1. se crea el almacén cifrado;
 2. Flowsint arranca;
@@ -105,13 +114,19 @@ flowsint-desk up [--snapshot ID]
 ```
 
 Abre la sesión y se queda en primer plano. Ver [Uso diario](02-uso-diario.md).
+`--snapshot` solo acepta un ID de snapshot: de 8 a 64 caracteres hexadecimales.
+
+Ctrl+C, SIGTERM (`down`) y SIGHUP (cerrar la terminal, perder la conexión ssh)
+significan "guarda y cierra". SIGPIPE se ignora: con la salida en una tubería
+(`up | tee log`), que el otro extremo muera no interrumpe el cierre.
 
 ### `down`
 
 Pide a la sesión viva que guarde y cierre; espera hasta 5 minutos. Si el
 snapshot final falla, devuelve error y la sesión sigue abierta; repetirlo antes
-de 2 minutos cierra sin guardar. Sin sesión viva, limpia los restos de una que
-murió.
+de 2 minutos cierra sin guardar (y `down` lo avisa al terminar). Sin
+sesión viva, limpia los restos de una que murió, empezando por lo que quedó en
+claro.
 
 ### `backup`
 
@@ -120,7 +135,8 @@ Snapshot inmediato de la sesión viva.
 ### `status`
 
 Sesión (corriendo, arrancando o no), bloqueo, integridad, segunda copia y
-último snapshot. Sin sesión abierta puede pedir la frase para leer el almacén.
+último snapshot, con sus etiquetas de restic (`tipo=auto`, `manual`, `final` o
+`init`). Sin sesión abierta puede pedir la frase para leer el almacén.
 
 ### `logs`
 
@@ -135,7 +151,8 @@ líneas por contenedor salvo `--tail`.
 
 ### `snapshots`
 
-Lista de snapshots con fecha, equipo, tamaño, tipo y recuentos.
+Lista de snapshots con fecha, equipo, tamaño, tipo y recuentos. El tipo es el
+del manifest: `init` o `data`.
 
 ### `verify`
 
@@ -152,7 +169,8 @@ sesión.
 flowsint-desk mirror [--to RUTA]
 ```
 
-Segunda copia. `--to` fija y recuerda el destino.
+Segunda copia. `--to` fija y recuerda el destino. Este comando la crea si no
+existe; la actualización automática al cerrar la sesión nunca la crea.
 
 ### `forget`
 
@@ -160,7 +178,9 @@ Aplica la retención y libera espacio.
 
 ### `passwd`
 
-Cambia la frase de paso.
+Cambia la frase de paso del almacén y, si está conectada, la de la segunda
+copia. Si no lo está, avisa y da el comando para hacerlo después
+(`restic -r <ruta> key passwd`).
 
 ### `unlock`
 
@@ -197,4 +217,4 @@ Genera el autocompletado para tu shell (`bash`, `zsh`, `fish`).
 |--------|-------------|
 | 0 | Bien |
 | 1 | Error (el mensaje dice cuál) |
-| 130 | `up` cancelado con Ctrl+C durante el arranque |
+| 130 | `up` cancelado durante el arranque: con Ctrl+C, o porque llegó SIGTERM (`down`) o SIGHUP (terminal cerrada) antes de terminar de arrancar |

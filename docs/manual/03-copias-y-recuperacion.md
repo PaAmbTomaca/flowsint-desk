@@ -24,14 +24,24 @@ todo en cualquier equipo.
 ## Cuándo se guarda
 
 - Automáticamente cada `save_interval_min` minutos (10).
-- Al cerrar la sesión (snapshot `final`).
+- Al cerrar la sesión (snapshot final).
 - Cuando lo pides: `flowsint-desk backup`.
+
+La aplicación sigue viva mientras se guarda. Para que el manifest corresponda
+al volcado, los recuentos se toman antes y después: si los datos cambiaron
+entre medias, el volcado se repite (hasta 3 veces). Si siguen cambiando (un
+escaneo en marcha), se guarda igual con un aviso: haz otro con `backup` cuando
+termine la actividad.
 
 ```bash
 flowsint-desk snapshots
 ```
 
-lista fecha, equipo, tamaño y, para cada uno, tipo y recuentos.
+lista fecha, equipo, tamaño y, para cada uno, tipo y recuentos. El tipo es el
+del manifest y solo tiene dos valores: `init` (el primero, vacío, que crea
+`init`) y `data` (todos los demás). Si un snapshot fue automático, manual o
+final lo dice su etiqueta de restic (`tipo=auto`, `tipo=manual`, `tipo=final`);
+`status` muestra las del último.
 
 ## Al restaurar se comprueba
 
@@ -85,8 +95,10 @@ Crea un segundo repositorio restic, con la **misma frase**, y copia todos los
 snapshots. Es incremental. La ruta se recuerda; desde entonces:
 
 - `flowsint-desk mirror` la actualiza a mano;
-- `up` la actualiza sola al cerrar, **si el disco está conectado** (si no, no
-  pasa nada);
+- `up` la actualiza sola al cerrar, **si el disco está conectado**. Al cerrar
+  nunca se crea: si no se ve el repositorio de la copia (disco sin montar),
+  avisa con `segunda copia no actualizada` y cierra igual. Crearla solo lo
+  hace el comando `mirror`;
 - `status` dice cuándo se actualizó por última vez.
 
 El destino no puede estar dentro del almacén. Lo razonable es otro soporte: un
@@ -98,12 +110,21 @@ disco externo, otro servicio de nube montado, un NAS.
 flowsint-desk passwd
 ```
 
-Añade la clave nueva y elimina la antigua. Si la tenías en el llavero, o se
-actualiza o se borra (nunca queda la vieja). En tu **otro equipo** el llavero
-tendrá la frase antigua: `up` lo detecta y te la pide por terminal.
+Añade la clave nueva y elimina la antigua. Las copias locales de la frase se
+actualizan en cuanto la clave nueva existe, de modo que una sesión abierta
+sigue pudiendo guardar. Si la tenías en el llavero, o se actualiza o se borra
+(nunca queda la vieja). En tu **otro equipo** el llavero tendrá la frase
+antigua: `up` lo detecta y te la pide por terminal.
 
-La segunda copia es otro repositorio: sigue abriéndose con la frase que tenía
-cuando se creó hasta que le cambies la clave con restic.
+La segunda copia es otro repositorio, con sus propias claves: `passwd` le
+cambia la frase también **si está conectada**. Si no lo está, avisa de que
+sigue con la antigua (y `up` no podrá actualizarla); cuando la conectes:
+
+```bash
+restic -r /ruta/de/la/segunda/copia key passwd
+```
+
+Pide la frase antigua y luego la nueva.
 
 ## Qué hacer si…
 

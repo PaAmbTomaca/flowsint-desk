@@ -44,11 +44,11 @@ está en dos ficheros.
 
 | | Docker | Podman |
 |---|---|---|
-| Arranque | `dockerd-rootless.sh` con `--data-root` y `--exec-root` en la tmpfs | No hay daemon. `storage.conf` y `containers.conf` propios apuntan todo a `<runDir>/podman-data` |
+| Arranque | `dockerd-rootless.sh` con `--data-root` y `--exec-root` en la tmpfs | No hay daemon. `storage.conf` y `containers.conf` propios apuntan todo a `<runDir>/podman-data`; si Podman no está usando ese almacén, la CLI se niega a actuar (`podmanScoped`) |
 | Levantar el stack | `docker compose up --wait` con el compose embebido | La CLI ejecuta seis `podman run` (`podmanSpec`) y espera ella misma a que cada servicio responda |
 | Socket para los enrichers | El del daemon | `podman system service`, arrancado solo para eso |
 | Borrar el estado | Contenedor auxiliar dentro del user namespace | `podman unshare`: desmonta el overlay y borra |
-| Logs de contenedores | `json-file` en el data-root | Forzados a fichero (por defecto irían al diario, en disco) |
+| Logs de contenedores | `json-file` en el data-root | Forzados a fichero (por defecto irían al diario, en disco), con tope de 10 MB |
 
 Con Podman **no** se usa `docker compose` contra su API emulada ni sus
 healthchecks. El porqué: [`../decisions/0008-two-container-engines.md`](../decisions/0008-two-container-engines.md).
@@ -62,9 +62,10 @@ test falla si divergen.
    desactiva los volcados de memoria.
 2. Crea `/tmp/flowsint-desk-<boot_id>/` y exige que sea un directorio real,
    propio, privado y en tmpfs.
-3. Registra las señales (desde aquí Ctrl+C cancela limpiamente).
-4. Limpia restos de sesiones muertas y escribe `session.json` en fase
-   `arrancando`.
+3. Registra las señales (desde aquí Ctrl+C, SIGTERM o SIGHUP cancelan
+   limpiamente). SIGPIPE se ignora.
+4. Escribe `session.json` en fase `arrancando` y limpia restos de sesiones
+   muertas: lo que tuvieran en claro (frase, secretos, volcados) se borra ya.
 5. Comprueba que el puerto está libre.
 6. Resuelve la frase (fichero de `init` → llavero → terminal) y abre el almacén.
 7. Toma el bloqueo. **Desde aquí, cualquier error desmonta todo antes de salir.**
@@ -72,7 +73,8 @@ test falla si divergen.
 9. Restaura el último snapshot a la tmpfs y saca de él los secretos, **antes**
    de crear las bases de datos.
 10. Arranca el motor y el proxy del socket.
-11. Carga las imágenes (caché verificada, o descarga).
+11. Carga las imágenes (caché verificada, o descarga) y, con ellas, barre el
+    estado del motor que dejaran las sesiones muertas.
 12. Levanta `postgres`, `redis`, `neo4j` y espera a que respondan.
 13. Carga los volcados, reaplica los índices de Neo4j y **verifica contra el
     manifest**.
@@ -83,12 +85,18 @@ test falla si divergen.
 
 ## Qué pasa al cerrar
 
-1. Llega Ctrl+C, `down` (SIGTERM) o el aviso de apagado.
-2. Snapshot final: volcado de Postgres, export de Neo4j, secretos, manifest →
-   `restic backup`.
+1. Llega Ctrl+C, `down` (SIGTERM), SIGHUP (terminal cerrada, ssh perdido) o el
+   aviso de apagado.
+2. Snapshot final: recuentos, volcado de Postgres, export de Neo4j, recuentos
+   otra vez (si no coinciden, se repite el volcado, hasta 3 veces), secretos,
+   manifest → `restic backup`.
 3. **Si falla, no sigue**: la sesión continúa. Solo una segunda orden dentro de
-   2 minutos cierra sin guardar.
-4. Si hay segunda copia configurada y accesible, la actualiza.
+   2 minutos cierra sin guardar. Las órdenes que llegaron mientras se intentaba
+   guardar se descartan, y un snapshot bueno posterior reinicia el plazo. El
+   inhibidor de apagado solo se suelta aquí si el cierre venía de un apagado
+   real del equipo.
+4. Si hay segunda copia configurada y su repositorio se ve, la actualiza. Al
+   cerrar nunca se crea.
 5. `teardown`: para los contenedores, borra el estado del motor desde dentro de
    su user namespace, para el motor, mata lo que cuelgue de ese directorio y
    borra el directorio.
@@ -119,8 +127,12 @@ máquina (hash), pid, arranque, inicio y último latido.
 - Al abrir: si es de otro equipo y su latido tiene menos de 15 minutos, se
   niega; si es más viejo, pide `unlock`.
 - Cada minuto se renueva el latido.
-- Antes de cada snapshot se relee: si ya no es nuestro, no se guarda.
-- Se escribe de forma atómica (temporal + renombrado).
+- Antes de cada snapshot, y en cada latido, se relee (`lock.Reclaim`): si el
+  fichero ha desaparecido (un `unlock` por error, un renombrado de pCloud) se
+  vuelve a tomar, porque nadie lo tiene; si lo tiene otro equipo o no se puede
+  leer, no se guarda.
+- Se escribe de forma atómica (temporal + renombrado), igual que `config.toml`
+  y `session.json`.
 
 No es exclusión mutua real: pCloud no es atómico entre equipos.
 

@@ -25,17 +25,21 @@ se salta solo si no hay Secret Service.
 |-------|-----------|-------|
 | **Tests unitarios** | Bloqueo entre equipos, validación de config, parseo de la salida de restic, comparación con el manifest, enmascarado de secretos, directorio de ejecución, proxy del socket (contra un daemon simulado con HTTP real), distro y paquetes, verificación de la caché, **compose ≡ podmanSpec** | `internal/*/*_test.go` |
 | **Por distribución** | En contenedores reales de Arch, Debian 13 y Fedora: `doctor --fix` en sistema pelado (restic contra `SHA256SUMS`; en Arch, firma de paquetes), instalar la línea de `doctor --packages` y exigir los requisitos en verde | `ci/distro-check.sh`, job `distro` |
-| **Ciclo completo real** | En un runner con Docker rootless y con Podman, con Flowsint y restic auténticos: el asistente `setup` entero en un equipo nuevo, incluida `selftest`; después seis casos de fallo; al final, nada en `/tmp` y ningún proceso del motor vivo | `ci/e2e.sh`, job `e2e` |
-| **En tu máquina** | Lo que el CI no puede: pCloud real, llavero, apagado del equipo, SELinux, tu versión de Podman | `flowsint-desk selftest` |
+| **Ciclo completo real** | En un runner con Docker rootless y con Podman, con Flowsint y restic auténticos: el asistente `setup` entero en un equipo nuevo, incluida `selftest`; después siete casos de fallo; al final, nada en `/tmp` y ningún proceso del motor vivo | `ci/e2e.sh`, job `e2e` |
+| **En tu máquina** | Tu versión de Podman, SELinux y el motor de tu distribución, con un almacén desechable en `/tmp` | `flowsint-desk selftest` |
+| **Solo con el uso real** | pCloud real, llavero y apagado del equipo: `selftest` no los toca (almacén desechable, sin llavero, sin apagar nada) y ninguna prueba automática los cubre | — |
 
-Los seis casos de fallo de `ci/e2e.sh`:
+Los siete casos de fallo de `ci/e2e.sh` (numerados como en el script):
 
 1. frase incorrecta → error claro, nada arrancado, sin bloqueo;
 2. `kill -9` a la sesión → `down` no deja directorio, ni procesos, ni bloqueo;
 3. `kill -9` → el siguiente `up` limpia solo y restaura;
 4. almacén inaccesible al cerrar → `down` avisa, la sesión sigue viva y, al
    recuperarlo, se guarda el snapshot final;
-5. segunda copia, creada y luego incremental;
+   - 4b. cerrar la terminal (SIGHUP) → guarda el snapshot final y cierra, sin
+     restos en `/tmp` ni procesos del motor;
+5. segunda copia: se crea, y una segunda ejecución sobre la copia ya creada
+   termina bien y `status` la muestra (no se comprueba que sea incremental);
 6. segundo equipo sobre el mismo almacén → se conecta sin crear snapshots.
 
 **No cubierto por ninguna prueba automática**: Podman 5.4 y 6.x (el runner
@@ -53,7 +57,7 @@ está en el repositorio** y el job `e2e` lo sustituye con ventaja.
 |---------|---------------------------|----------|
 | Arranque, cierre, señales, `teardown` | `e2e` con los dos motores | No hay otro camino de desmontaje que `teardown()` |
 | `assets/compose.yml` | `TestPodmanSpecIgualQueElCompose` | Cambia también `podmanSpec` en `internal/dock/stack.go` |
-| El proxy del socket | Sus tests y los pasos 5–6 de `selftest` | Las opciones se **permiten** una a una (`hostConfigAllowed`), nunca se vuelve a una lista de prohibidos |
+| El proxy del socket | Sus tests y los pasos 5–6 de `selftest` | Las opciones se **permiten** una a una (`hostConfigAllowed`), nunca se vuelve a una lista de prohibidos. Se valida exactamente lo que leerá el motor: una sola lectura estricta (sin claves repetidas ni variantes de mayúsculas) y nueva validación tras reescribir |
 | Snapshots, restic | Tests de `store` y `snap`, y `e2e` | La salida `--json` de restic son líneas JSON; los avisos van por stderr |
 | Mensajes de `doctor` | `ci/distro-check.sh` busca textos concretos | Actualiza el script |
 | Paquetes por distribución | Job `distro` | `installHint`/`pkgs` en `internal/cli/distro.go` |

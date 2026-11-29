@@ -83,7 +83,7 @@
 
 <section id="arq">
   <h2>2 · Arquitectura (mapa de componentes)</h2>
-  <p class="small"><b>Actualizado 2026-11-26.</b> El diagrama muestra el motor Docker rootless. Con Podman no hay daemon: la CLI lanza los seis contenedores, y un <code>podman system service</code> hace solo de socket para los enrichers. En ambos casos lo que Flowsint ve como <code>/var/run/docker.sock</code> es el <b>proxy filtrado</b> de la CLI, no el socket real. Texto completo: <a href="manual/08-arquitectura.md">manual/08-arquitectura.md</a>.</p>
+  <p class="small"><b>Actualizado 2026-11-29.</b> El diagrama muestra el motor Docker rootless. Con Podman no hay daemon: la CLI lanza los seis contenedores, y un <code>podman system service</code> hace solo de socket para los enrichers. En ambos casos lo que Flowsint ve como <code>/var/run/docker.sock</code> es el <b>proxy filtrado</b> de la CLI, no el socket real. Texto completo: <a href="manual/08-arquitectura.md">manual/08-arquitectura.md</a>.</p>
   <div class="legend">
     <span class="tag t-ram">RAM / tmpfs (se pierde al cerrar)</span>
     <span class="tag t-disk">disco local (solo config sin secretos + caché de imágenes públicas)</span>
@@ -97,7 +97,7 @@
     </defs>
     <!-- HOST -->
     <rect x="10" y="10" width="760" height="620" rx="14" fill="#12261c" stroke="#2ea043" stroke-width="1.5"/>
-    <text x="28" y="36" fill="#7ee2a0" font-size="15" font-weight="700">HOST (CachyOS, usuario pollo, kernel 7.x) — TODO EN RAM/tmpfs</text>
+    <text x="28" y="36" fill="#7ee2a0" font-size="15" font-weight="700">HOST (CachyOS, tu usuario, kernel 7.x) — TODO EN RAM/tmpfs</text>
     <!-- CLI -->
     <rect x="30" y="60" width="200" height="64" rx="10" fill="#1c2330" stroke="#58a6ff"/>
     <text x="130" y="85" fill="#e6edf3" font-size="13" text-anchor="middle" font-weight="700">flowsint-desk (Go)</text>
@@ -167,7 +167,7 @@
     <text x="640" y="270" fill="#f85149" font-size="11" text-anchor="middle">✗ sin acceso</text>
     <!-- leyenda inferior -->
     <text x="30" y="500" fill="#8b949e" font-size="11.5">Flujo de un dato OSINT: UI → app → api → postgres/neo4j (tmpfs) → snapshot → staging (tmpfs) → restic → pCloud cifrado. Al cerrar: la tmpfs se pierde.</text>
-    <text x="30" y="522" fill="#8b949e" font-size="11.5">Restauración: restic restore → staging tmpfs → secretos ANTES de crear contenedores → BDs vacías → restore verificado contra manifest.json → si no cuadra, NO se arranca la UI.</text>
+    <text x="30" y="522" fill="#8b949e" font-size="11.5">Restauración: restic restore → restore/ (tmpfs) → secretos ANTES de crear contenedores → BDs vacías → restore verificado contra manifest.json → si no cuadra, NO se arranca la UI.</text>
     <text x="30" y="544" fill="#8b949e" font-size="11.5">Imágenes: caché en disco (públicas) → `docker load` al daemon rootless en cada `up`; si no hay caché, pull a ghcr.io.</text>
   </svg>
 </section>
@@ -176,8 +176,8 @@
   <h2>3 · Ciclo de vida de <code>flowsint-desk up</code> (paso a paso)</h2>
   <ol class="steps">
     <li><b>Run dir en tmpfs</b> — crea <code>/tmp/flowsint-desk-&lt;boot_id&gt;/</code> y exige que sea un directorio real, propio, privado (0700) y en tmpfs (<code>statfs</code>); si no, se niega.</li>
-    <li><b>Señales desde el principio</b> — Ctrl+C durante el arranque cancela y desmonta; <code>session.json</code> se escribe en fase <code>arrancando</code>.</li>
-    <li><b>Limpieza de restos</b> — mata procesos huérfanos del motor, barre directorios <code>.stale</code> propios y volúmenes viejos.</li>
+    <li><b>Señales desde el principio</b> — Ctrl+C, SIGTERM o SIGHUP durante el arranque cancelan y desmontan; <code>session.json</code> se escribe en fase <code>arrancando</code>.</li>
+    <li><b>Limpieza de restos</b> — mata procesos huérfanos del motor y aparta los directorios <code>.stale</code> propios; lo que tengan en claro (frase, secretos, volcados) se borra ya, y el estado del motor se barre tras cargar las imágenes.</li>
     <li><b>Puerto libre</b> — <code>127.0.0.1:5273</code> (configurable).</li>
     <li><b>Desbloquea el almacén ANTES de tocar nada</b> — frase: fichero de <code>init</code> → llavero → terminal. Si la guardada no abre, se pide por terminal. Incorrecta → paro sin tocar el bloqueo.</li>
     <li><b>Bloqueo entre equipos</b> — por nombre e identificador de máquina. <b>Desde aquí, cualquier error desmonta todo.</b></li>
@@ -189,7 +189,7 @@
     <li><b>Restore verificado</b> — carga volcados, reaplica índices de Neo4j, compara sha256 y recuentos con <code>manifest.json</code> → si no cuadran, desmonta y NO arranca la UI.</li>
     <li><b>App</b> — api, celery, app → fase <code>lista</code> → <code>http://127.0.0.1:5273</code>.</li>
     <li><b>Bucle de sesión</b> — snapshot cada 10 min · latido cada 1 min · <code>SIGUSR1</code> = <code>backup</code> · retención una vez al día · aviso de apagado de logind.</li>
-    <li><b>Cierre</b> — snapshot final. <b>Si falla, no se cierra</b> (repetir antes de 2 min cierra sin guardar). Si va bien: segunda copia (si está configurada y accesible) → <code>teardown</code> (parar contenedores, borrar el estado desde el user namespace, parar el motor, matar restos, borrar el run dir) → soltar el bloqueo.</li>
+    <li><b>Cierre</b> — con Ctrl+C, <code>down</code>, SIGHUP (terminal cerrada) o el apagado: snapshot final. <b>Si falla, no se cierra</b> (repetir antes de 2 min cierra sin guardar; las órdenes que llegan mientras se intenta guardar se descartan). Si va bien: segunda copia (si está configurada y su repositorio se ve; al cerrar nunca se crea) → <code>teardown</code> (parar contenedores, borrar el estado desde el user namespace, parar el motor, matar restos, borrar el run dir) → soltar el bloqueo.</li>
   </ol>
 </section>
 
@@ -227,7 +227,7 @@
     <div class="card bad"><h4>Nunca root</h4><p>La CLI hace <code>exit(1)</code> si <code>euid==0</code>. Nunca ejecuta <code>sudo</code>.</p></div>
     <div class="card ok"><h4>Solo tmpfs para datos</h4><p>El directorio de la sesión debe ser real, propio, privado y estar en tmpfs. Con Podman, los logs de contenedores se fuerzan a fichero (no al diario del sistema).</p></div>
     <div class="card ok"><h4>Sin secretos en argv ni logs</h4><p><code>umask 077</code>, sin volcados de memoria (CLI y contenedores). La frase llega a restic por fichero 0600 en tmpfs. Los logs mostrados se enmascaran.</p></div>
-    <div class="card ok"><h4>Socket filtrado</h4><p>Flowsint no ve el socket real del motor: un proxy solo deja lanzar contenedores sin montajes, privilegios, puertos ni acceso a la red de las BD, y los crea sin capacidades. <a href="decisions/0009-socket-filtrado-enrichers.md">ADR 0009</a>.</p></div>
+    <div class="card ok"><h4>Socket filtrado</h4><p>Flowsint no ve el socket real del motor: un proxy solo deja lanzar contenedores sin montajes, privilegios, puertos ni acceso a la red de las BD, y los crea sin capacidades. Valida exactamente lo que leerá el motor (sin claves repetidas ni variantes de mayúsculas). <a href="decisions/0009-socket-filtrado-enrichers.md">ADR 0009</a>.</p></div>
     <div class="card ok"><h4>Exposición mínima</h4><p>Solo <code>127.0.0.1:5273</code>. Redis sin persistencia. Contenedores con las capacidades mínimas y <code>no-new-privileges</code>.</p></div>
     <div class="card ok"><h4>Lo descargado se verifica</h4><p>restic contra <code>SHA256SUMS</code>; paquetes de Arch contra su firma; caché de imágenes por sha256; digest de imágenes anotado y comparado entre equipos.</p></div>
     <div class="card warn"><h4>No cierra sin guardar</h4><p>Snapshot final fallido → la sesión sigue abierta. Arranque fallido o cancelado → se desmonta entero. <a href="decisions/0010-no-cerrar-sin-guardar.md">ADR 0010</a>.</p></div>
@@ -239,7 +239,7 @@
 
 <section id="bloqueo">
   <h2>7 · Bloqueo entre equipos (torre ↔ portátil)</h2>
-  <p><code>flowsint-desk.lock.json</code> en el vault: <code>{host, equipo, pid, boot_id, iniciado, latido}</code>. <code>equipo</code> es un hash del identificador de máquina: dos equipos con el mismo nombre no se pisan. Al arrancar, si otro equipo tiene latido &lt; 15 min → se niega; si está caducado → <code>unlock</code>. Cada minuto se renueva el latido; antes de cada snapshot se relee: si ya no es nuestro, no se guarda. Se escribe de forma atómica. <b>pCloud no es atómico</b>: es una protección para una persona con dos equipos, no para concurrencia real.</p>
+  <p><code>flowsint-desk.lock.json</code> en el vault: <code>{host, equipo, pid, boot_id, iniciado, latido}</code>. <code>equipo</code> es un hash del identificador de máquina: dos equipos con el mismo nombre no se pisan. Al arrancar, si otro equipo tiene latido &lt; 15 min → se niega; si está caducado → <code>unlock</code>. Cada minuto se renueva el latido; antes de cada snapshot (y en cada latido) se relee: si el fichero ha desaparecido se vuelve a tomar; si lo tiene otro equipo o no se puede leer, no se guarda. Se escribe de forma atómica. <b>pCloud no es atómico</b>: es una protección para una persona con dos equipos, no para concurrencia real.</p>
 </section>
 
 <section id="comandos">
@@ -261,7 +261,7 @@
     <tr><td><code>verify [ID]</code></td><td>Integridad del repositorio y de un snapshot, sin abrir sesión.</td></tr>
     <tr><td><code>mirror [--to RUTA]</code></td><td>Segunda copia del almacén.</td></tr>
     <tr><td><code>forget</code></td><td>Retención (24 h / 30 d / 12 m) sobre el conjunto completo + prune.</td></tr>
-    <tr><td><code>passwd</code></td><td>Cambia la frase de paso.</td></tr>
+    <tr><td><code>passwd</code></td><td>Cambia la frase de paso (también la de la segunda copia, si está conectada).</td></tr>
     <tr><td><code>unlock [--force] [--restic]</code></td><td>Bloqueo caducado de otro equipo; o bloqueos huérfanos de restic.</td></tr>
     <tr><td><code>version</code></td><td>Versión.</td></tr>
   </table>
@@ -303,7 +303,7 @@
     <tr><td>Podman</td><td>Segundo motor, elegible por equipo</td><td><span class="tag t-ok">✔ probado con 5.7</span></td></tr>
   </table>
   <h3>Qué está probado con software real (CI)</h3>
-  <p class="small">Ciclo completo (<code>setup</code> + <code>selftest</code>) con Docker rootless y Podman 5.7 · enricher real a través del proxy y tres abusos denegados · frase incorrecta · <code>kill -9</code> + <code>down</code> · <code>kill -9</code> + <code>up</code> · almacén inaccesible al cerrar · segunda copia · segundo equipo · nada en <code>/tmp</code> ni procesos vivos al final · requisitos en Arch, Debian 13 y Fedora.</p>
+  <p class="small">Ciclo completo (<code>setup</code> + <code>selftest</code>) con Docker rootless y Podman 5.7 · enricher real a través del proxy y tres abusos denegados · frase incorrecta · <code>kill -9</code> + <code>down</code> · <code>kill -9</code> + <code>up</code> · almacén inaccesible al cerrar · cierre de la terminal (SIGHUP) · segunda copia · segundo equipo · nada en <code>/tmp</code> ni procesos vivos al final · requisitos en Arch, Debian 13 y Fedora.</p>
   <h3>Qué no</h3>
   <p class="small">Podman 5.4 (Debian 13) y 6.x (Arch, Fedora) · pCloud real · llavero · apagado del equipo · SELinux · flujo de publicación. Detalle: <a href="manual/09-desarrollo.md">manual/09-desarrollo.md</a>.</p>
 </section>
