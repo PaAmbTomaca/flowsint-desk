@@ -14,8 +14,9 @@ Flowsint (graph OSINT) on your desktop PC, **ephemeral and encrypted**:
   passwords and the API-key vault).
 - **Without modifying Flowsint**: official images are used as-is; everything is
   configured from the outside (compose file embedded in the binary).
-- **Without sudo**: rootless Docker, with its own per-session daemon and a
-  tmpfs data-root.
+- **Without sudo**: rootless containers with all state on tmpfs. Two engines to
+  choose from per machine: **rootless Docker** (its own per-session daemon) or
+  **rootless Podman** (no daemon).
 - Only `127.0.0.1:5273` is published. Neither the API, Neo4j, Postgres nor Redis
   leave loopback. Redis runs without persistence (`--save "" --appendonly no`).
 
@@ -67,41 +68,30 @@ the vault by hand (if you do not use pCloud Drive or it is not detected).
 `flowsint-desk doctor` checks **all** requirements and, if anything is missing,
 prints the exact step to fix it (`→ arreglar: ...`). With
 `flowsint-desk doctor --fix` it automatically fixes everything that does not
-require sudo: downloads restic to `~/.local/bin` verifying its official sha256,
-the rootless binaries (`rootlesskit`, `slirp4netns`, `fuse-overlayfs`,
-`dockerd-rootless.sh`) from the official mirrors, and creates the image cache
+require sudo: downloads restic (the build for the machine's architecture) to
+`~/.local/bin` verifying its official sha256, the rootless binaries
+(`rootlesskit`, `slirp4netns`, `fuse-overlayfs`, `dockerd-rootless.sh`; the
+Arch packages, x86_64 only) from the official mirrors, and creates the image cache
 and `config.toml` with 0600 permissions. Anything that does require sudo
 (`/etc/subuid`/`/etc/subgid`, mounting `/tmp` as tmpfs, sysctls) is only printed.
 
-Checks: rootless binaries and `newuidmap`/`newgidmap`; entries in
+Checks (those of the chosen engine): Docker's rootless binaries, `docker` and
+`docker compose` v2, or else Podman ≥ 5 able to create its user namespace,
+with `pasta` and `aardvark-dns`; `newuidmap`/`newgidmap`; entries in
 `/etc/subuid` and `/etc/subgid`; user namespaces enabled; kernel ≥ 5.11;
-restic ≥ 0.17; `docker compose` v2; `/tmp` on tmpfs with ≥ 8 GiB free;
-≥ 4 GB free RAM; port free; vault exists, is writable and sits on the pCloud
-FUSE mount; restic repo initialized; lock status between machines; `config.toml`
-with 0600 permissions and no secret-looking keys; Secret Service keyring;
-`systemd-inhibit`; writable image cache with ≥ 6 GiB free in `$HOME`;
-HTTPS connectivity to `ghcr.io` and `github.com`.
+restic ≥ 0.17; `/tmp` on tmpfs with ≥ 8 GiB free; swap in RAM only (zram);
+SELinux; ≥ 4 GB free RAM; port free; vault exists and is writable; pCloud
+Drive mounted and the vault on its FUSE mount; restic repo initialized; lock
+status between machines; `config.toml` with 0600 permissions and no
+secret-looking keys; Secret Service keyring; logind waits ≥ 60 s at shutdown;
+writable image cache with ≥ 6 GiB free in `$HOME`; HTTPS connectivity to
+`ghcr.io` and `github.com`.
 
-Minimal no-sudo install (Arch/CachyOS):
-
-```sh
-# restic (static binary)
-curl -LO https://github.com/restic/restic/releases/download/v0.19.1/restic_0.19.1_linux_amd64.bz2
-bzip2 -d restic_0.19.1_linux_amd64.bz2 && chmod +x restic_0.19.1_linux_amd64
-mv restic_0.19.1_linux_amd64 ~/.local/bin/restic
-# rootless (Arch packages extracted by hand, no root)
-for p in rootlesskit-3.3.0-1-x86_64 slirp4netns-1.3.7-1-x86_64 fuse-overlayfs-1.18-1-x86_64; do
-  curl -O "https://geo.mirror.pkgbuild.com/extra/os/x86_64/$p.pkg.tar.zst"
-  tar --zstd -xf "$p.pkg.tar.zst" && cp usr/bin/* ~/.local/bin/ 2>/dev/null
-done
-curl -o ~/.local/bin/dockerd-rootless.sh https://raw.githubusercontent.com/moby/moby/master/contrib/dockerd-rootless.sh
-chmod +x ~/.local/bin/dockerd-rootless.sh
-# subuid (this one does need sudo, once)
-echo "$(whoami):100000:65536" | sudo tee -a /etc/subuid | sudo tee -a /etc/subgid >/dev/null
-```
-
-(That block is exactly what `flowsint-desk setup` does automatically, except the
-`sudo` step, which is always left to you.)
+Minimal no-sudo install: do not download anything by hand. `flowsint-desk setup`
+(or `flowsint-desk doctor --fix`) installs into `~/.local/bin` whatever needs no
+sudo, verifying what it downloads (restic against its `SHA256SUMS`; the Arch
+packages against their signature), and `flowsint-desk doctor --packages` prints
+your distribution's package line for what does need it.
 
 ## Usage
 
@@ -114,44 +104,54 @@ flowsint-desk init --vault ~/pCloudDrive/flowsint-vault
 #     creates the restic repo and the first snapshot, and offers the keyring.
 #   → SECOND machine (the vault already has snapshots): asks once, checks the
 #     passphrase and does NOT create or modify anything in the vault.
+#   → If this machine already used a vault and it is not visible now (pCloud not
+#     mounted?), you must type NUEVO before an empty one is created; without a
+#     terminal it refuses.
 flowsint-desk up                              # unlock, restore and open the UI
 #   ✔ vault unlocked · ✔ no lock from another machine · ✔ restored snapshot 3f2a…
 #   ✔ Flowsint ready at http://127.0.0.1:5273  (Ctrl+C to save and close)
 flowsint-desk status                          # session, lock (host/heartbeat), last snapshot
 flowsint-desk backup                          # immediate snapshot of the running session
 flowsint-desk snapshots                       # date, host, size, manifest counts
-flowsint-desk up --snapshot 3f2a9c…           # start from an older snapshot
+flowsint-desk up --snapshot 3f2a9c…           # start from an older snapshot (hex ID, 8–64 characters)
 flowsint-desk down                            # orderly shutdown; if the session died (kill -9), cleans up its leftovers
-flowsint-desk unlock --force                  # break a stale lock from another machine
+flowsint-desk unlock                          # remove a stale lock from another machine
+flowsint-desk unlock --force                  # break it even if recent (asks you to type SI)
 flowsint-desk forget                          # retention (24 h covered, 30 d, 12 m) + prune
 #   (restic keep-hourly=N = N hours covered, 1 snapshot per hour, plus the
 #    oldest of each bucket; keep-daily/keep-monthly likewise per day/month)
-flowsint-desk passwd                          # change the passphrase
+flowsint-desk passwd                          # change the passphrase (also the second copy's, if it is connected)
 flowsint-desk verify [ID]                     # is the backup intact? restic check + snapshot sha256, no session needed
 flowsint-desk selftest                        # smoke test: real full cycle + a real enricher + abuse attempts against the socket
 flowsint-desk images [pull|update|sync]       # this machine's images vs. the last snapshot's; sync matches them by digest
 flowsint-desk unlock --restic                 # remove stale restic locks (after a kill -9 in the middle of a backup)
-flowsint-desk mirror [--to PATH]              # second copy of the vault (e.g. an external disk); refreshed automatically on close
+flowsint-desk mirror [--to PATH]              # second copy of the vault (e.g. an external disk); refreshed automatically on close if connected (never created on close)
 flowsint-desk engine [docker|podman]          # show this machine's container engine, or switch it
 flowsint-desk version
 flowsint-desk logs [--tail N] [filter]        # logs of the live session's containers, sanitized (secrets → ***)
 ```
 
 > Note: the passphrase is resolved in this order: `runDir/passphrase` (tmpfs,
-> left by `init` until the first `up`) → keyring → prompt. If the stored one does
+> left by `init` if you do not store it in the keyring; it lasts until the first
+> session closes or the machine reboots) → keyring → prompt. If the stored one does
 > not open the vault (keyring holding another vault's passphrase, or stale after a
 > `passwd` run on the other machine), you are prompted instead of failing.
 
 `up` stays in the foreground: it saves automatically every 10 min (configurable),
-renews the lock heartbeat every minute and, on Ctrl+C/SIGTERM or at system
-shutdown (`systemd-inhibit --what=shutdown --mode=delay`), takes a **final
-snapshot** before tearing everything down and deleting the run directory.
+renews the lock heartbeat every minute and, on Ctrl+C/SIGTERM, when the terminal
+is closed or the ssh connection is lost (SIGHUP), or at system shutdown, takes a
+**final snapshot** before tearing everything down and deleting the run
+directory. It learns about shutdown from logind (a *delay* inhibitor plus the
+`PrepareForShutdown` signal over D-Bus); `systemd-inhibit` is only the fallback
+when there is no system D-Bus.
 
 **If the final snapshot fails, the session is NOT closed** (pCloud unmounted,
 lock lost, restic error...): closing would wipe from RAM the only copy of the
 unsaved work. `up` reports what failed and how old the last good snapshot is;
 fix it and repeat Ctrl+C or `down`. To close **without saving**, repeat the
-request within 2 minutes. At system shutdown there is no second chance: if
+request within 2 minutes (requests that arrive while it is still trying to save
+are discarded: an impatient second Ctrl+C does not close without saving; and a
+later successful snapshot resets that window). At system shutdown there is no second chance: if
 there is no time or pCloud is already gone, the last automatic snapshot stands.
 
 A startup that fails or that you cancel with Ctrl+C is torn down completely
@@ -170,8 +170,9 @@ is the number of moving parts and how cleanup works.
 | Cleanup on exit | helper container inside the user namespace | `podman unshare`, works even after a crash |
 | Interference with the system Docker | none as long as `DOCKER_HOST` is respected | none by construction |
 
-Images are the same (standard OCI format) and a vault created with one engine
-restores with the other. **Switching engines later is not a live toggle**:
+Images are the same (standard OCI format) and, by design, a vault created with
+one engine restores with the other (the dumps are engine-independent), although
+that crossing is not exercised in CI. **Switching engines later is not a live toggle**:
 `flowsint-desk engine <other>` requires a closed session, deletes the image
 cache and sends you back through `setup`. Your data is untouched. Rationale:
 [`docs/decisions/0008-two-container-engines.md`](docs/decisions/0008-two-container-engines.md).
@@ -188,7 +189,9 @@ cache and sends you back through `setup`. Your data is untouched. Rationale:
 - `manifest.json` — CLI version, image digests, host, date and control counts
   (rows per Postgres table, nodes per label and relationships per type in
   Neo4j) + sha256 of each file. After restoring they are compared; **if they do
-  not match, the UI does not start**.
+  not match, the UI does not start**. Counts are taken before and after the
+  dumps: if data changed in between, the dump is repeated (up to 3 times) and,
+  if it keeps changing, the snapshot is saved with a warning.
 
 ## Security
 
@@ -210,12 +213,15 @@ cache and sends you back through `setup`. Your data is untouched. Rationale:
   CLI that only allows pulling images and launching containers **with no
   mounts, no privileges and no shared network** with other containers, and
   that refuses to inspect the database containers. A bug in Flowsint therefore
-  cannot reach your home directory. `docker_socket = "directo"` restores the
+  cannot reach your home directory. The proxy decides on the very bytes the
+  engine will read: a body with repeated keys, or keys differing only in case,
+  is rejected. `docker_socket = "directo"` restores the
   raw socket (warns on every start); `"no"` closes it entirely.
 - **Trimmed containers**: every service starts with no capabilities except the
   ones its image needs to boot, cannot gain privileges and cannot dump memory
   to disk (`core=0`). Containers launched by enrichers get no capabilities at
-  all and, where the system allows it, memory and process limits.
+  all and, where the system allows it, a memory and process ceiling they can
+  neither raise nor remove.
 - **Two copies, and checked**: `mirror` keeps a second copy of the vault
   elsewhere; `up` checks the vault's integrity every 7 days
   (`verify_every_days`) and `status` says when it last did.
@@ -241,11 +247,15 @@ cache and sends you back through `setup`. Your data is untouched. Rationale:
   `DOCKER_HOST` to the session's rootless socket.
 - Cross-machine lock: `flowsint-desk.lock.json` in the vault with host, pid,
   boot_id and heartbeat (15 min). pCloud is not atomic: this protects one
-  person with two machines, not real concurrency. Before each snapshot the lock
-  is re-read; if another machine took it, saving stops and it warns loudly.
+  person with two machines, not real concurrency. Before each snapshot (and on
+  every heartbeat) the lock is re-read: if the file has disappeared it is taken
+  again; if another machine holds it or it cannot be read, nothing is saved and
+  it warns loudly.
 - After a `kill -9` or power cut, the next `up` detects the leftovers of the
   same `boot_id`, kills the orphan daemons, wipes them and restores the last
-  snapshot.
+  snapshot. Anything left in cleartext (passphrase, secrets, dumps) is deleted
+  as soon as that `up` (or `down`) starts; the engine's state is wiped after
+  the images are loaded.
 - The image cache (`~/.cache/flowsint-desk/images/`) does live on disk: public
   images contain no user data.
 
@@ -254,7 +264,7 @@ cache and sends you back through `setup`. Your data is untouched. Rationale:
 `~/.config/flowsint-desk/config.toml` (0600, **no secrets**):
 
 ```toml
-vault_path = "/home/pollo/pCloudDrive/flowsint-vault"
+vault_path = "/home/your-user/pCloudDrive/flowsint-vault"
 port = 5273
 save_interval_min = 10
 keep_hourly = 24
@@ -293,7 +303,8 @@ go test ./...     # no Docker or restic needed: lock, snapshot, config, redactio
 CI (`.github/workflows/ci.yml`) runs on every push: build + vet + test; the
 requirements check inside Arch, Debian 13 and Fedora containers; and the **real
 full cycle** (`setup` + smoke test with genuine Flowsint and restic) with both
-engines, including a real enricher through the filtered socket and six ugly
-cases (wrong passphrase, `kill -9`, vault unreachable on close, second
-machine...). What CI cannot cover — pCloud, keyring, system shutdown, enrichers —
-is tested on the machine with `selftest`.
+engines, including a real enricher through the filtered socket and seven ugly
+cases (wrong passphrase, `kill -9`, vault unreachable on close, closing the
+terminal (SIGHUP), second machine...). What CI cannot cover — pCloud, keyring,
+system shutdown — is only validated by real use: `selftest` works with a
+throwaway vault in `/tmp`, with no keyring and without shutting anything down.

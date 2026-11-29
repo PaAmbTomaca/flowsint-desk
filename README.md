@@ -68,41 +68,30 @@ indica el almacén a mano (si no usas pCloud Drive o no lo detecta).
 `flowsint-desk doctor` comprueba **todos** los requisitos y, si falta algo,
 imprime el paso exacto para arreglarlo (`→ arreglar: ...`). Con
 `flowsint-desk doctor --fix` arregla automáticamente lo que no requiera sudo:
-descarga restic a `~/.local/bin` verificando su sha256 oficial, los binarios
-rootless (`rootlesskit`, `slirp4netns`, `fuse-overlayfs`, `dockerd-rootless.sh`)
+descarga restic (el de la arquitectura del equipo) a `~/.local/bin` verificando
+su sha256 oficial, los binarios rootless (`rootlesskit`, `slirp4netns`,
+`fuse-overlayfs`, `dockerd-rootless.sh`; los paquetes de Arch, solo en x86_64)
 desde los mirrors oficiales, y crea la caché de imágenes y `config.toml` con
 permisos 0600. Lo que sí requiera sudo (`/etc/subuid`/`/etc/subgid`, montar
 `/tmp` como tmpfs, sysctls) solo se imprime.
 
-Chequeos: binarios rootless y `newuidmap`/`newgidmap`; entradas en
-`/etc/subuid` y `/etc/subgid`; user namespaces habilitados; kernel ≥ 5.11;
-restic ≥ 0.17; `docker compose` v2; `/tmp` en tmpfs con ≥ 8 GiB libres;
-≥ 4 GB de RAM libre; puerto libre; almacén existente, escribible y sobre el
-montaje FUSE de pCloud; repo restic inicializado; estado del bloqueo entre
-equipos; `config.toml` con permisos 0600 y sin claves con pinta de secreto;
-llavero Secret Service; `systemd-inhibit`; caché de imágenes escribible con
-≥ 6 GiB libres en `$HOME`; conectividad HTTPS a `ghcr.io` y `github.com`.
+Chequeos (los del motor elegido): binarios rootless de Docker, `docker` y
+`docker compose` v2, o bien Podman ≥ 5 capaz de crear su user namespace, con
+`pasta` y `aardvark-dns`; `newuidmap`/`newgidmap`; entradas en `/etc/subuid` y
+`/etc/subgid`; user namespaces habilitados; kernel ≥ 5.11; restic ≥ 0.17;
+`/tmp` en tmpfs con ≥ 8 GiB libres; swap solo en RAM (zram); SELinux;
+≥ 4 GB de RAM libre; puerto libre; almacén existente y escribible; pCloud
+Drive montado y el almacén sobre su montaje FUSE; repo restic inicializado;
+estado del bloqueo entre equipos; `config.toml` con permisos 0600 y sin claves
+con pinta de secreto; llavero Secret Service; logind espera ≥ 60 s al apagar;
+caché de imágenes escribible con ≥ 6 GiB libres en `$HOME`; conectividad HTTPS
+a `ghcr.io` y `github.com`.
 
-Instalación mínima sin sudo (Arch/CachyOS):
-
-```sh
-# restic (binario estático)
-curl -LO https://github.com/restic/restic/releases/download/v0.19.1/restic_0.19.1_linux_amd64.bz2
-bzip2 -d restic_0.19.1_linux_amd64.bz2 && chmod +x restic_0.19.1_linux_amd64
-mv restic_0.19.1_linux_amd64 ~/.local/bin/restic
-# rootless (paquetes Arch extraídos a mano, sin root)
-for p in rootlesskit-3.3.0-1-x86_64 slirp4netns-1.3.7-1-x86_64 fuse-overlayfs-1.18-1-x86_64; do
-  curl -O "https://geo.mirror.pkgbuild.com/extra/os/x86_64/$p.pkg.tar.zst"
-  tar --zstd -xf "$p.pkg.tar.zst" && cp usr/bin/* ~/.local/bin/ 2>/dev/null
-done
-curl -o ~/.local/bin/dockerd-rootless.sh https://raw.githubusercontent.com/moby/moby/master/contrib/dockerd-rootless.sh
-chmod +x ~/.local/bin/dockerd-rootless.sh
-# subuid (esto sí necesita sudo una vez)
-echo "$(whoami):100000:65536" | sudo tee -a /etc/subuid | sudo tee -a /etc/subgid >/dev/null
-```
-
-(Ese bloque es justo lo que hace `flowsint-desk setup` automáticamente salvo el
-paso de `sudo`, que siempre queda para ti.)
+Instalación mínima sin sudo: no descargues nada a mano. `flowsint-desk setup`
+(o `flowsint-desk doctor --fix`) instala en `~/.local/bin` lo que no necesita
+sudo verificando lo que baja (restic contra su `SHA256SUMS`; los paquetes de
+Arch, contra su firma), y `flowsint-desk doctor --packages` imprime la línea de
+paquetes de tu distribución para lo que sí lo necesita.
 
 ## Uso
 
@@ -115,44 +104,53 @@ flowsint-desk init --vault ~/pCloudDrive/flowsint-vault
 #     crea el repo restic y el primer snapshot, y ofrece el llavero.
 #   → SEGUNDO equipo (el almacén ya tiene snapshots): pide la frase una vez, la
 #     comprueba y NO crea ni modifica nada en el almacén.
+#   → Si este equipo ya usó un almacén y ahora no se ve (¿pCloud sin montar?),
+#     antes de crear uno vacío pide escribir NUEVO; sin terminal, se niega.
 flowsint-desk up                              # desbloquea, restaura y abre la UI
 #   ✔ almacén desbloqueado · ✔ sin bloqueo de otro equipo · ✔ restaurado snapshot 3f2a…
 #   ✔ Flowsint listo en http://127.0.0.1:5273  (Ctrl+C para guardar y cerrar)
 flowsint-desk status                          # sesión, bloqueo (host/latido), último snapshot
 flowsint-desk backup                          # snapshot inmediato de la sesión en marcha
 flowsint-desk snapshots                       # fecha, host, tamaño, recuentos del manifest
-flowsint-desk up --snapshot 3f2a9c…           # arrancar desde un snapshot antiguo
+flowsint-desk up --snapshot 3f2a9c…           # arrancar desde un snapshot antiguo (ID hexadecimal, 8–64 caracteres)
 flowsint-desk down                            # cierre ordenado; si la sesión murió (kill -9), limpia sus restos
-flowsint-desk unlock --force                  # romper un bloqueo caducado de otro equipo
+flowsint-desk unlock                          # quitar un bloqueo caducado de otro equipo
+flowsint-desk unlock --force                  # romperlo aunque sea reciente (pide escribir SI)
 flowsint-desk forget                          # retención (24 h cubiertas, 30 d, 12 m) + prune
 #   (keep-hourly=N de restic = N horas cubiertas, 1 snapshot por hora, más el
 #    más antiguo de cada bucket; keep-daily/keep-monthly igual por día/mes)
-flowsint-desk passwd                          # cambiar la frase de paso
+flowsint-desk passwd                          # cambiar la frase de paso (también la de la segunda copia, si está conectada)
 flowsint-desk verify [ID]                     # ¿la copia está entera? restic check + sha256 del snapshot, sin abrir sesión
 flowsint-desk selftest                        # prueba de humo: ciclo completo real + un enricher de verdad + intentos de abuso al socket
 flowsint-desk images [pull|update|sync]       # imágenes de este equipo vs. las del último snapshot; sync las iguala por digest
 flowsint-desk unlock --restic                 # quitar bloqueos huérfanos de restic (tras un kill -9 en mitad de un backup)
-flowsint-desk mirror [--to RUTA]              # segunda copia del almacén (p. ej. disco externo); se actualiza sola al cerrar
+flowsint-desk mirror [--to RUTA]              # segunda copia del almacén (p. ej. disco externo); se actualiza sola al cerrar si está conectada (al cerrar nunca se crea)
 flowsint-desk engine [docker|podman]          # ver el motor de contenedores de este equipo, o cambiarlo
 flowsint-desk version
 flowsint-desk logs [--tail N] [filtro]        # logs de los contenedores de la sesión viva, saneados (secretos → ***)
 ```
 
 > Nota: la frase se resuelve en este orden: `runDir/passphrase` (tmpfs, la deja
-> `init` hasta el primer `up`) → llavero → prompt. Si la guardada no abre el
+> `init` si no la guardas en el llavero; dura hasta que se cierra la primera
+> sesión o se reinicia) → llavero → prompt. Si la guardada no abre el
 > almacén (llavero con la frase de otro almacén, o desfasado tras un `passwd`
 > hecho en el otro equipo), se pide por terminal en vez de fallar.
 
 En `up` queda en primer plano: guarda automáticamente cada 10 min (configurable),
-renueva el latido del bloqueo cada minuto y, con Ctrl+C/SIGTERM o al apagar el equipo
-(`systemd-inhibit --what=shutdown --mode=delay`), hace un **snapshot final** antes de
-tirar todo y borrar el directorio de ejecución.
+renueva el latido del bloqueo cada minuto y, con Ctrl+C/SIGTERM, al cerrar la
+terminal o perder la conexión ssh (SIGHUP), o al apagar el equipo, hace un
+**snapshot final** antes de tirar todo y borrar el directorio de ejecución. Del
+apagado se entera por logind (inhibidor en modo *delay* y aviso
+`PrepareForShutdown` por D-Bus); `systemd-inhibit` es solo la reserva cuando no
+hay D-Bus de sistema.
 
 **Si el snapshot final falla, la sesión NO se cierra** (pCloud desmontado, bloqueo
 perdido, error de restic...): cerrar borraría de la RAM lo único que queda del
 trabajo sin guardar. `up` dice qué ha fallado y hace cuánto fue el último snapshot
 bueno; arréglalo y repite Ctrl+C o `down`. Para cerrar **sin guardar**, repite la
-orden antes de 2 minutos. Al apagar el equipo no hay segunda oportunidad: si no da
+orden antes de 2 minutos (las órdenes que lleguen mientras aún se intenta
+guardar se descartan: un segundo Ctrl+C impaciente no cierra sin guardar; y un
+snapshot bueno posterior reinicia ese plazo). Al apagar el equipo no hay segunda oportunidad: si no da
 tiempo o pCloud ya se ha ido, vale el último snapshot automático.
 
 Un arranque que falla o que cancelas con Ctrl+C se desmonta entero (daemon,
@@ -171,8 +169,9 @@ garantías; cambia cuántas piezas hay y cómo se limpia.
 | Limpieza al cerrar | contenedor auxiliar dentro del user namespace | `podman unshare`, funciona aunque todo haya muerto |
 | Roce con el Docker del sistema | ninguno si se respeta `DOCKER_HOST` | ninguno por construcción |
 
-Las imágenes son las mismas (formato estándar OCI) y un almacén creado con un
-motor se restaura con el otro. **Cambiar de motor después no es un ajuste en
+Las imágenes son las mismas (formato estándar OCI) y, por diseño, un almacén
+creado con un motor se restaura con el otro (los volcados no dependen del
+motor), aunque ese cruce no se ejercita en el CI. **Cambiar de motor después no es un ajuste en
 caliente**: `flowsint-desk engine <otro>` exige sesión cerrada, borra la caché de
 imágenes y te manda repetir `setup`. Tus datos no se tocan. El porqué, en
 [`docs/decisions/0008-two-container-engines.md`](docs/decisions/0008-two-container-engines.md)
@@ -189,7 +188,9 @@ imágenes y te manda repetir `setup`. Tus datos no se tocan. El porqué, en
 - `manifest.json` — versión de la CLI, digests de las imágenes, host, fecha y
   recuentos de control (filas por tabla de Postgres, nodos por etiqueta y relaciones
   por tipo en Neo4j) + sha256 de cada fichero. Tras restaurar se comparan; **si no
-  coinciden, no se arranca la interfaz**.
+  coinciden, no se arranca la interfaz**. Los recuentos se toman antes y después
+  de los volcados: si los datos cambiaron entre medias, el volcado se repite
+  (hasta 3 veces) y, si siguen cambiando, se guarda con un aviso.
 
 ## Seguridad
 
@@ -213,13 +214,14 @@ imágenes y te manda repetir `setup`. Tus datos no se tocan. El porqué, en
   solo deja descargar imágenes y lanzar contenedores **sin montajes, sin
   privilegios y sin compartir red** con otros contenedores, y que no deja
   inspeccionar los de las bases de datos. Así un fallo en Flowsint no llega a tu
-  home. `docker_socket = "directo"` restaura el socket sin filtrar (avisa en
+  home. El proxy decide sobre los mismos bytes que leerá el motor: rechaza un
+  cuerpo con claves repetidas o que solo difieran en mayúsculas. `docker_socket = "directo"` restaura el socket sin filtrar (avisa en
   cada arranque); `"no"` lo cierra del todo.
 - **Contenedores recortados**: cada servicio arranca sin capacidades salvo las
   que su imagen necesita para arrancar, sin poder ganar privilegios y sin poder
   volcar memoria a disco (`core=0`). Los contenedores que lanzan los enrichers
-  van sin ninguna capacidad y, si el sistema lo permite, con tope de memoria y
-  de procesos.
+  van sin ninguna capacidad y, si el sistema lo permite, con un máximo de
+  memoria y de procesos que no pueden subir ni quitar.
 - **Dos copias, y comprobadas**: `mirror` mantiene una segunda copia del almacén
   en otro sitio; `up` comprueba la integridad del almacén cada 7 días
   (`verify_every_days`) y `status` dice cuándo fue la última vez.
@@ -242,10 +244,13 @@ imágenes y te manda repetir `setup`. Tus datos no se tocan. El porqué, en
   al socket rootless de la sesión.
 - Bloqueo entre equipos: `flowsint-desk.lock.json` en el almacén con host, pid,
   boot_id y latido (15 min). pCloud no es atómico: es una protección para una
-  persona con dos equipos, no para concurrencia real. Antes de cada snapshot se
-  relee el bloqueo; si otro equipo lo cogió, se deja de guardar y se avisa.
+  persona con dos equipos, no para concurrencia real. Antes de cada snapshot (y
+  en cada latido) se relee el bloqueo: si el fichero ha desaparecido, se vuelve
+  a tomar; si lo tiene otro equipo o no se puede leer, no se guarda y se avisa.
 - Tras un `kill -9` o corte de luz, el siguiente `up` detecta los restos del mismo
   `boot_id`, mata los daemons huérfanos, los barre y restaura el último snapshot.
+  Lo que quedara en claro (frase, secretos, volcados) se borra nada más empezar
+  ese `up` (o `down`); el estado del motor se barre tras cargar las imágenes.
 - La caché de imágenes (`~/.cache/flowsint-desk/images/`) sí vive en disco: las
   imágenes públicas no contienen datos de usuario.
 
@@ -254,7 +259,7 @@ imágenes y te manda repetir `setup`. Tus datos no se tocan. El porqué, en
 `~/.config/flowsint-desk/config.toml` (0600, **sin ningún secreto**):
 
 ```toml
-vault_path = "/home/pollo/pCloudDrive/flowsint-vault"
+vault_path = "/home/tu-usuario/pCloudDrive/flowsint-vault"
 port = 5273
 save_interval_min = 10
 keep_hourly = 24
@@ -292,6 +297,8 @@ CI (`.github/workflows/ci.yml`) ejecuta en cada push: build + vet + test; la
 comprobación de requisitos en contenedores de Arch, Debian 13 y Fedora; y el
 **ciclo completo real** (`setup` + prueba de humo con Flowsint y restic
 auténticos) con los dos motores, incluido un enricher real a través del socket
-filtrado y seis casos feos (frase incorrecta, `kill -9`, almacén inaccesible al
-cerrar, segundo equipo...). Lo que el CI no puede cubrir —pCloud, llavero,
-apagado del equipo, enrichers— se prueba en la máquina con `selftest`.
+filtrado y siete casos feos (frase incorrecta, `kill -9`, almacén inaccesible al
+cerrar, cierre de la terminal (SIGHUP), segundo equipo...). Lo que el CI no
+puede cubrir —pCloud, llavero, apagado del equipo— solo se valida con el uso
+real: `selftest` trabaja con un almacén desechable en `/tmp`, sin llavero y sin
+apagar nada.

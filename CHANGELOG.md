@@ -3,7 +3,7 @@
 Lo notable de cada versión, pensado para quien usa la herramienta. El detalle
 de cada cambio y su porqué están en los mensajes de commit.
 
-## Sin publicar (rama de trabajo, 2026-11-26)
+## Sin publicar (rama de trabajo, 2026-11-26 – 2026-11-29)
 
 Resultado de una auditoría completa del repositorio y de lo que vino después.
 Informe: [`docs/security/2026-11-26-auditoria-repo.md`](docs/security/2026-11-26-auditoria-repo.md).
@@ -24,6 +24,59 @@ Informe: [`docs/security/2026-11-26-auditoria-repo.md`](docs/security/2026-11-26
   volcados de memoria).
 - `config.toml` se valida al cargar: valores peligrosos impiden arrancar.
 - Un arranque que falla o se cancela se desmonta entero.
+
+### Revisión previa al merge (2026-11-29)
+
+Seguridad:
+
+- **El socket filtrado se podía saltar** con una clave repetida escrita con
+  otras mayúsculas (`HostConfig` / `HOSTCONFIG`): el filtro validaba una cosa
+  y al motor le llegaba otra. Ahora rechaza claves repetidas o iguales salvo
+  por mayúsculas, reenvía solo las opciones permitidas y vuelve a validar lo
+  que envía. Con tests de regresión; no reproducido contra un motor real.
+- Los topes de memoria y procesos de los enrichers son máximos (ya no se
+  esquivan pidiendo "sin límite"); sus logs solo pueden ir a fichero; no se
+  reenvía cuerpo fuera del create; se rechaza la API anterior a 1.24;
+  `MaskedPaths`/`ReadonlyPaths` dejan de admitirse.
+- Podman no actúa si no está usando el almacén de la sesión; sus logs de
+  contenedor se limitan a 10 MB.
+
+Para no perder datos:
+
+- **Cerrar la terminal (o perder el ssh) guarda y cierra** en vez de matar la
+  sesión (SIGHUP). SIGPIPE se ignora.
+- Un segundo Ctrl+C impaciente mientras se intenta el snapshot final ya no
+  cierra sin guardar; un snapshot bueno posterior reinicia el plazo de 2 min.
+- Si el fichero de bloqueo desaparece con la sesión viva, se vuelve a tomar;
+  si lo tiene otro equipo o no se puede leer, no se guarda.
+- **`init` ya no crea un almacén vacío "señuelo"** cuando pCloud no está
+  montado: si este equipo ya usó un almacén, exige escribir `NUEVO` (sin
+  terminal, se niega). También se niega con una sesión abierta. El error de
+  "no hay repositorio" pregunta por pCloud en vez de mandar a `init`.
+- `passwd` cambia también la frase de la segunda copia si está conectada (si
+  no, avisa y da el comando), y actualiza las copias locales de la frase en
+  cuanto existe la clave nueva.
+- Al cerrar, la segunda copia nunca se crea: si no se ve, se avisa. `selftest`
+  no hereda `mirror_path`.
+- Los restos en claro de una sesión muerta (frase, secretos, volcados) se
+  borran al empezar el siguiente `up`/`down`.
+- Los recuentos del manifest se toman antes y después del volcado; si los
+  datos cambiaron, se repite (hasta 3 veces) o se guarda con aviso.
+- `config.toml` y `session.json` se escriben de forma atómica.
+
+Otros:
+
+- `up --snapshot` solo acepta un ID hexadecimal (8–64 caracteres).
+- `doctor --fix` descarga restic para la arquitectura del equipo; la
+  extracción de paquetes de Arch es solo para x86_64.
+- `images sync` e `images` casan los nombres de imagen entre Docker y Podman.
+- `down` dice la verdad cuando la sesión se cerró sin guardar.
+
+Pruebas:
+
+- `ci/e2e.sh`: séptimo caso de fallo (4b: SIGHUP → guarda y cierra) y
+  aserciones que fallan cuando el comando falla (antes un error al listar
+  snapshots contaba como cero).
 
 ### Nuevo
 
@@ -78,8 +131,8 @@ Informe: [`docs/security/2026-11-26-auditoria-repo.md`](docs/security/2026-11-26
 ### Pruebas
 
 - Tests unitarios en diez paquetes.
-- CI con ciclo completo **real** en Docker rootless y Podman, y comprobación de
-  requisitos en Arch, Debian 13 y Fedora.
+- CI con ciclo completo **real** en Docker rootless y Podman (con siete casos
+  de fallo), y comprobación de requisitos en Arch, Debian 13 y Fedora.
 
 ### Sin validar
 
@@ -89,7 +142,9 @@ Informe: [`docs/security/2026-11-26-auditoria-repo.md`](docs/security/2026-11-26
 
 ## 0.1.0 (2026-11-20)
 
-Primera versión completa según `ENCARGO.md`: `doctor`, `setup`, `init`, `up`,
-`down`, `status`, `backup`, `snapshots`, `unlock`, `forget`, `passwd`, `logs`.
+Primera versión completa según `ENCARGO.md`: `doctor`, `setup` (entonces solo
+instalaba lo que no necesita sudo y listaba lo pendiente; el asistente completo
+es posterior), `init`, `up`, `down`, `status`, `backup`, `snapshots`, `unlock`,
+`forget`, `passwd`, `logs`.
 Docker rootless, datos en tmpfs, snapshots cifrados con restic en pCloud,
 bloqueo entre equipos, verificación por manifest.

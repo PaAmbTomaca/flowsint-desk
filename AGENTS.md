@@ -62,7 +62,8 @@ CI (`.github/workflows/ci.yml`), en cada push:
 - `go`: gofmt, build, vet, test.
 - `distro`: `ci/distro-check.sh` en contenedores de Arch, Debian 13 y Fedora.
 - `e2e`: `ci/e2e.sh` con Docker rootless y con Podman — el asistente completo,
-  `selftest` y seis casos de fallo, con Flowsint y restic **reales**. Tarda
+  `selftest` y siete casos de fallo (el 4b: SIGHUP → guarda y cierra), con
+  Flowsint y restic **reales**. Tarda
   10–15 min. **Es la prueba que manda** si tocas arranque, cierre o snapshots.
 
 Sin red para bajar dependencias de Go no hay build local: deja que el CI
@@ -97,22 +98,58 @@ Dónde vive cada cosa:
 ## Invariantes — no "simplifiques" esto
 
 - **Cierre**: si el snapshot final falla, `up` **no desmonta**. Solo cierra sin
-  guardar si la orden se repite antes de `closeGrace` (2 min). ADR 0010.
+  guardar si la orden se repite antes de `closeGrace` (2 min). Las órdenes de
+  cierre que llegan **mientras** se intenta el snapshot final se descartan
+  (`drainClose`): insistir solo cuenta después del aviso. Un snapshot bueno
+  posterior anula el plazo. Tras un snapshot final fallido, el inhibidor de
+  apagado solo se suelta si el cierre venía de un apagado real. ADR 0010.
+- **Señales**: SIGINT, SIGTERM y **SIGHUP** (terminal cerrada, ssh perdido)
+  son "guarda y cierra"; SIGUSR1, snapshot inmediato; SIGPIPE se ignora. No
+  quites SIGHUP de `signal.Notify`: sin él, cerrar la ventana mata la sesión
+  con lo que haya sin guardar. Durante el arranque, cualquiera de las tres
+  cancela, desmonta y sale con 130.
 - **Desmontaje**: todo pasa por `teardown()`. No hay otro camino.
 - **Arranque**: señales registradas al entrar; `session.json` desde el principio;
-  cualquier error tras tomar el bloqueo desmonta (defer).
+  cualquier error tras tomar el bloqueo desmonta (defer). Lo que los restos de
+  una sesión muerta tengan en claro se borra enseguida (`scrubStale`); el
+  estado del motor se barre **después** de cargar las imágenes.
+- **Bloqueo en sesión viva**: antes de cada snapshot y en cada latido,
+  `lock.Reclaim`. Fichero desaparecido → se vuelve a tomar. De otro equipo o
+  ilegible → **no se guarda** y no se toca. No lo sustituyas por `lock.Mine`
+  (dejaba de guardar por un fichero borrado) ni por `Acquire` a secas (pisaría
+  a otro equipo).
 - **Directorio de ejecución**: antes de usar o limpiar un `flowsint-desk-*` en
   `/tmp`, `run.Private()` (directorio real, propio, 0700). `/tmp` es de todos.
 - **Frase de la sesión**: `<runDir>/restic-pass` es de `up`. Los demás comandos
   usan `openStore()` (reutiliza el de la sesión sin reescribirlo, o
   `restic-pass.<pid>` que se borra) y terminan con `tidyRunDir()`.
 - **`init`** sobre un almacén con snapshots no crea nada: `up` restaura el
-  último, y uno vacío taparía los datos.
+  último, y uno vacío taparía los datos. Se niega con una sesión viva. Antes
+  de **crear** un almacén, si hay indicios de que este equipo ya usaba uno
+  (`yaHabiaAlmacen`: frase en el llavero, `last_*` en la config, carpeta no
+  vacía) o el repositorio existe sin snapshots visibles, exige escribir
+  `NUEVO` (`confirmarAlmacenNuevo`); sin terminal, se niega. La config se
+  guarda solo cuando el almacén se ha abierto o creado. Un almacén que "no
+  está" suele ser pCloud sin montar: ningún mensaje debe mandar a `init`.
 - **Socket de los enrichers**: api/celery montan `${DESK_SOCK}` = el proxy, no
   el socket real. `HostConfig` se valida contra una lista de claves
   **permitidas** (`hostConfigAllowed`); una opción nueva se añade ahí con su
   test. Nunca se vuelve a una lista de prohibidos ni se "arregla" pasando a
-  `docker_socket = "directo"`. ADR 0009.
+  `docker_socket = "directo"`. Los topes de memoria y procesos son máximos;
+  `LogConfig` solo admite controladores a fichero; solo el create reenvía
+  cuerpo; la API anterior a 1.24 se rechaza. ADR 0009.
+- **El proxy valida exactamente los bytes que va a leer el motor**: una sola
+  lectura estricta (`strictJSON`: sin claves repetidas ni variantes de
+  mayúsculas, a ningún nivel), solo se reenvían las claves permitidas y el
+  cuerpo reescrito se valida otra vez (`checkHardened`). El decodificador de
+  Go casa campos sin distinguir mayúsculas y se queda con la última clave
+  repetida: validar con un parseo y reescribir con otro ya fue un salto del
+  filtro (2026-11-29).
+- **Podman acotado**: antes de un `rm -a`, `volume rm -a` o similar,
+  `podmanScoped()` comprueba que Podman usa el almacén de la sesión. Sin esa
+  garantía no se ejecuta nada.
+- **Segunda copia**: el cierre de `up` nunca la **crea** (si no ve
+  `mirror_path/config`, avisa); `selftest` no hereda `mirror_path`.
 - **Dos descripciones del stack**: `assets/compose.yml` (Docker) y
   `podmanSpec()` (Podman). Si tocas una, toca la otra;
   `TestPodmanSpecIgualQueElCompose` falla si divergen. Endurecimiento en ambas:
@@ -122,7 +159,8 @@ Dónde vive cada cosa:
   `internal/dock/engine.go` y `stack.go`. ADR 0008.
 - **Imágenes**: `dock.Images(cfg.FlowsintVersion)`, nunca una lista fija.
 - **Config**: escribir con `config.Update()` (relee antes), no con el `cfg`
-  cargado al arrancar una sesión larga.
+  cargado al arrancar una sesión larga. `config.toml` y `session.json` se
+  escriben de forma atómica (temporal + rename).
 - **Distribución**: los comandos de instalación salen de `installHint()` /
   `allPackagesCmd()`. No escribir `pacman`/`apt`/`dnf` a mano en mensajes.
   `ci/distro-check.sh` busca textos concretos de `doctor`.
@@ -221,9 +259,17 @@ Dónde vive cada cosa:
 
 - Podman 5.4 (Debian 13) y 6.x (Arch, Fedora).
 - pCloud real, llavero, apagado del equipo, SELinux en modo enforcing.
+  `selftest` no los cubre: usa un almacén desechable, sin llavero.
 - El flujo `release` (nunca se ha empujado una etiqueta).
 - Cancelación con Ctrl+C a medio arranque, `images sync` contra un registro y
   la segunda copia automática al cerrar: solo con dobles.
+- Restaurar con un motor un almacén creado con el otro: es por diseño (los
+  volcados no dependen del motor), pero el CI no lo ejercita.
+- De la revisión del 2026-11-29: el salto del proxy con claves repetidas (y su
+  cierre) no se ha reproducido contra un motor real, solo en tests unitarios;
+  el descarte de órdenes de cierre encoladas, `NUEVO` en `init`, `passwd`
+  sobre la segunda copia y `podmanScoped` no tienen prueba automática. El
+  cierre por SIGHUP sí: caso 4b de `ci/e2e.sh`. `lock.Reclaim`, test unitario.
 
 Si pruebas algo de esta lista, actualiza `docs/manual/09-desarrollo.md`,
 `docs/security/2026-11-26-auditoria-repo.md` y esta sección.
