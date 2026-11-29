@@ -95,3 +95,41 @@ func TestBloqueoAntiguoSinMaquinaSigueSiendoLocal(t *testing.T) {
 		t.Fatalf("un bloqueo propio de una versión anterior (kill -9) debe poder retomarse: %v", err)
 	}
 }
+
+func TestReclaim(t *testing.T) {
+	conMaquina(t, "aaaa")
+	v := t.TempDir()
+	if err := Acquire(v, "torre", 100, "boot"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Reclaim(v, "torre", 100, "boot"); err != nil {
+		t.Fatalf("nuestro: %v", err)
+	}
+	// el fichero desaparece (unlock por error, renombrado de pCloud): se retoma
+	if err := os.Remove(Path(v)); err != nil {
+		t.Fatal(err)
+	}
+	if err := Reclaim(v, "torre", 100, "boot"); err != nil || !Mine(v, "torre", 100) {
+		t.Fatalf("debe retomarse si nadie lo tiene: %v", err)
+	}
+	// lo tiene otro equipo: no se toca
+	conMaquina(t, "bbbb")
+	if err := Reclaim(v, "portatil", 200, "boot2"); err == nil {
+		t.Fatal("no se debe reclamar el bloqueo de otro equipo")
+	}
+	conMaquina(t, "aaaa")
+	if !Mine(v, "torre", 100) {
+		t.Fatal("el bloqueo ajeno no debe haberse pisado")
+	}
+	// almacén inaccesible: error, sin crear nada
+	if err := Reclaim(v+"/no-existe", "torre", 100, "boot"); err == nil {
+		t.Fatal("con el almacén inaccesible debe fallar")
+	}
+	// fichero ilegible (a medio sincronizar): no se pisa
+	if err := os.WriteFile(Path(v), []byte("{medio"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Reclaim(v, "torre", 100, "boot"); err == nil {
+		t.Fatal("un bloqueo ilegible no se debe pisar")
+	}
+}

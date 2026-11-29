@@ -125,6 +125,26 @@ func Touch(vault, host string, pid int) error {
 	return write(vault, l)
 }
 
+// Reclaim asegura que el bloqueo es nuestro. Si es nuestro, no hace nada. Si
+// el fichero NO EXISTE (lo borró un `unlock` por error, pCloud lo renombró),
+// lo vuelve a tomar: nadie lo tiene. Si existe y es de otro, o no se puede
+// leer, devuelve error y NO lo toca: ante la duda, no se pisa a nadie.
+func Reclaim(vault, host string, pid int, bootID string) error {
+	l, err := Read(vault)
+	switch {
+	case err == nil && IsLocal(l, host) && l.PID == pid:
+		return nil
+	case err == nil:
+		return fmt.Errorf("ahora lo tiene host=%s pid=%d", l.Host, l.PID)
+	case os.IsNotExist(err):
+		if _, serr := os.Stat(vault); serr != nil {
+			return fmt.Errorf("el almacén no es accesible: %v", serr)
+		}
+		return Acquire(vault, host, pid, bootID)
+	}
+	return fmt.Errorf("no se puede leer el fichero de bloqueo: %v", err)
+}
+
 // Mine comprueba si el bloqueo actual es nuestro.
 func Mine(vault, host string, pid int) bool {
 	l, err := Read(vault)
