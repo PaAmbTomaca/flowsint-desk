@@ -37,7 +37,13 @@ func Write(runDir string, s *Session) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(file(runDir), b, 0o600)
+	// atómico (temporal + rename): quien lea a la vez no debe ver un fichero
+	// a medias y tomar la sesión por inexistente
+	tmp := file(runDir) + ".tmp"
+	if err := os.WriteFile(tmp, b, 0o600); err != nil {
+		return err
+	}
+	return os.Rename(tmp, file(runDir))
 }
 
 func Read(runDir string) (*Session, error) {
