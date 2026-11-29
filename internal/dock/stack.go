@@ -185,6 +185,9 @@ func StackDown(env []string, runDir string) (string, error) {
 	// Los datos ya están en el snapshot: no hace falta una parada elegante de
 	// las BD (Neo4j tarda más de lo que merece esperar). Se reintenta una vez
 	// y solo es un fallo si al final queda algún contenedor.
+	if !podmanScoped(env) {
+		return "", fmt.Errorf("Podman no está usando el almacén de la sesión: no se toca nada")
+	}
 	out, err := Run(env, "podman", "rm", "-fa", "-t", "2")
 	if err != nil {
 		out, err = Run(env, "podman", "rm", "-fa", "-t", "0")
@@ -206,6 +209,9 @@ func StackReset(env []string, runDir string) {
 			_, _ = Run(env, "docker", "volume", "rm", "flowsint-desk_"+v)
 		}
 		_, _ = Run(env, "docker", "network", "rm", netName)
+		return
+	}
+	if !podmanScoped(env) {
 		return
 	}
 	_, _ = Run(env, "podman", "rm", "-fa", "-t", "0")

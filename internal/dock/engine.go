@@ -65,7 +65,9 @@ func ensurePodmanConf(runDir string) (storage, containers string) {
 	containers = filepath.Join(d, "containers.conf")
 	sc := fmt.Sprintf("[storage]\ndriver = \"overlay\"\ngraphroot = %q\nrunroot = %q\n",
 		filepath.Join(d, "root"), filepath.Join(d, "run"))
-	cc := fmt.Sprintf("[containers]\nlog_driver = \"k8s-file\"\n\n[engine]\ntmp_dir = %q\nvolume_path = %q\nevents_logger = \"file\"\n\n[network]\nnetwork_config_dir = %q\n",
+	// log_size_max: los logs viven en la tmpfs (RAM); un contenedor charlatán
+	// no debe poder llenarla (el compose de Docker ya los limita a 10 MB)
+	cc := fmt.Sprintf("[containers]\nlog_driver = \"k8s-file\"\nlog_size_max = 10485760\n\n[engine]\ntmp_dir = %q\nvolume_path = %q\nevents_logger = \"file\"\n\n[network]\nnetwork_config_dir = %q\n",
 		filepath.Join(d, "tmp"), filepath.Join(d, "volumes"), filepath.Join(d, "networks"))
 	writeIfDifferent(storage, sc)
 	writeIfDifferent(containers, cc)
@@ -77,6 +79,29 @@ func writeIfDifferent(path, content string) {
 		return
 	}
 	_ = os.WriteFile(path, []byte(content), 0o600)
+}
+
+// podmanScoped comprueba que Podman, con este entorno, está usando el almacén
+// de la sesión y no otro. Si storage.conf no se pudo escribir (tmpfs llena) o
+// no se lee, Podman podría caer al almacén personal del usuario
+// (~/.local/share/containers), y los `rm -a` / `volume rm -a` de la CLI
+// borrarían SUS contenedores. Sin esta garantía no se ejecuta nada.
+func podmanScoped(env []string) bool {
+	conf := ""
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "CONTAINERS_STORAGE_CONF="); ok {
+			conf = v
+		}
+	}
+	if conf == "" {
+		return false
+	}
+	if _, err := os.Stat(conf); err != nil {
+		return false
+	}
+	out, err := Output(env, "podman", "info", "--format", "{{.Store.GraphRoot}}")
+	root := strings.TrimSpace(out)
+	return err == nil && root != "" && strings.HasPrefix(root, filepath.Dir(conf)+string(os.PathSeparator))
 }
 
 // podmanEnv: entorno para invocar podman apuntando SOLO al estado de la sesión.

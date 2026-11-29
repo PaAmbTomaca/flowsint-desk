@@ -279,9 +279,8 @@ func RunDir(env []string, dir, name string, args ...string) (string, error) {
 // Alive comprueba si el daemon rootless responde en el socket de la sesión.
 func Alive(env []string) bool {
 	if IsPodman() {
-		// sin daemon: "vivo" = el almacén de la sesión es utilizable
-		out, err := Run(env, "podman", "info", "--format", "{{.Store.GraphRoot}}")
-		return err == nil && strings.TrimSpace(out) != ""
+		// sin daemon: "vivo" = Podman responde Y usa el almacén de la sesión
+		return podmanScoped(env)
 	}
 	out, err := Run(env, "docker", "version", "--format", "{{.Server.Version}}")
 	return err == nil && strings.TrimSpace(out) != ""
