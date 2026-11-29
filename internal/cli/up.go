@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -227,6 +228,9 @@ var upCmd = &cobra.Command{
 		//    pass provisional y luego el healthcheck falla al cambiar el env)
 		secFile := filepath.Join(runDir, "secrets.env")
 		snapID := upSnapshot
+		if snapID != "" && !snapshotIDRe.MatchString(snapID) {
+			return fmt.Errorf("--snapshot %q no parece un ID de snapshot (8 a 64 caracteres hexadecimales: míralos con `flowsint-desk snapshots`)", snapID)
+		}
 		restored := ""
 		restoreDir := filepath.Join(runDir, "restore")
 		if snapID == "" {
@@ -513,7 +517,12 @@ var upCmd = &cobra.Command{
 						err, time.Since(ultimoBueno).Round(time.Second))
 				}
 				// segunda copia, si está configurada y el disco está conectado
-				if cfg.MirrorPath != "" && mirrorDestOK(cfg.VaultPath, cfg.MirrorPath) == nil {
+				// Al cerrar NO se crea: si el repositorio de la copia no se ve
+				// (disco sin montar), crear uno en esa ruta lo dejaría en el
+				// disco local haciéndose pasar por la segunda copia.
+				if cfg.MirrorPath != "" && !fileExists(filepath.Join(cfg.MirrorPath, "config")) {
+					fmt.Println("· segunda copia no actualizada: no veo", cfg.MirrorPath, "(¿disco conectado y montado?)")
+				} else if cfg.MirrorPath != "" && mirrorDestOK(cfg.VaultPath, cfg.MirrorPath) == nil {
 					if err := doMirror(se, cfg.MirrorPath); err != nil {
 						fmt.Fprintln(os.Stderr, "aviso: no se pudo actualizar la segunda copia:", redactText(err.Error(), redactVals))
 					}
@@ -562,6 +571,8 @@ func enricherLimits() sockproxy.Limits {
 	}
 	return l
 }
+
+var snapshotIDRe = regexp.MustCompile(`^[0-9a-f]{8,64}$`)
 
 // drainClose descarta las señales encoladas mientras se intentaba el snapshot
 // final (un segundo Ctrl+C impaciente, el SIGTERM de `down`...). Espera un
