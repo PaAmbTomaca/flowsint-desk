@@ -111,11 +111,53 @@ Probar en real destapó además que los comandos de consulta dejaban un
 directorio vacío en `/tmp` (corregido) y que `doctor` daba por bueno un Podman
 que no podía crear su user namespace (ahora lo comprueba de verdad).
 
+## Revisión previa al merge (2026-11-29)
+
+Una revisión del código y de la documentación antes de fusionar la rama
+encontró lo siguiente. Todo está corregido en el código; qué se ha probado y
+cómo se dice en cada fila.
+
+**Seguridad — el filtro del socket se podía saltar.** Antes de este arreglo,
+la validación del create y su reescritura leían el JSON de forma distinta: el
+decodificador de Go casa los campos sin distinguir mayúsculas y, con claves
+repetidas, se queda con la última. Un cuerpo con una clave duplicada escrita
+con otras mayúsculas (`HostConfig` y `HOSTCONFIG`, por ejemplo) pasaba la
+validación con una parte y al motor le llegaba la otra: montajes, privilegios o
+puertos incluidos. Se encontró leyendo el código, no por un incidente. Está
+corregido y tiene tests de regresión. **No se ha reproducido contra un motor
+real**, ni el salto ni su cierre: lo comprobado son los tests unitarios del
+proxy.
+
+| Tema | Qué pasaba | Qué hace ahora | Probado |
+|------|-----------|----------------|---------|
+| Proxy: lectura del JSON | Validación y reescritura no veían lo mismo que el motor | Se rechazan claves repetidas o iguales salvo por mayúsculas, a cualquier nivel, y `HostConfig`/`NetworkingConfig` escritas de otra forma; solo se reenvían las claves permitidas; el cuerpo reescrito se valida otra vez | Tests unitarios |
+| Proxy: topes | Memoria y procesos solo se ponían si el create no traía ninguno (un `-1` los quitaba) | Son máximos: cero, negativo o más se rebaja al tope | Tests unitarios |
+| Proxy: logs | `LogConfig` libre: un enricher podía mandar logs al diario (disco) o a un servidor | Solo `json-file`, `k8s-file`, `none` | Tests unitarios |
+| Proxy: resto | `MaskedPaths`/`ReadonlyPaths` permitidas; se reenviaba el cuerpo de cualquier petición; cualquier versión de la API | Fuera de la lista; solo el create lleva cuerpo; se rechaza la API anterior a 1.24 | Tests unitarios para la versión de la API y para lo que se reenvía; el descarte del cuerpo, sin test propio |
+| Podman | Si `storage.conf` no se podía escribir o leer, Podman podía caer al almacén personal del usuario y los `rm -a` de la CLI actuar ahí | La CLI no actúa si Podman no informa del almacén de la sesión (`podmanScoped`). Logs de contenedor limitados a 10 MB | Sin test propio |
+| Cerrar la terminal | SIGHUP mataba `up` con lo que hubiera sin guardar | SIGHUP = guardar y cerrar; SIGPIPE ignorada | Caso 4b de `ci/e2e.sh` |
+| Ctrl+C impaciente | Un segundo Ctrl+C durante el snapshot final contaba como "insistir" y cerraba sin guardar | Las órdenes que llegan mientras se intenta guardar se descartan; un snapshot bueno posterior reinicia el plazo | Sin prueba automática |
+| Bloqueo desaparecido | Si el fichero de bloqueo desaparecía (un `unlock` por error, pCloud), la sesión dejaba de guardar | Se vuelve a tomar (`lock.Reclaim`); de otro equipo o ilegible, no se guarda | Test unitario de `lock` |
+| Restos en claro | La frase, los secretos y los volcados de una sesión muerta esperaban a que el motor arrancase | Se borran al empezar el siguiente `up`/`down` | Sin prueba automática de ese orden |
+| `init` señuelo | Con pCloud sin montar, `init` creaba un almacén vacío en la ruta y `up` abría un Flowsint vacío; también pisaba una sesión abierta | Se niega con sesión abierta; con indicios de un almacén anterior exige escribir `NUEVO`; sin terminal, se niega | Sin prueba automática |
+| `passwd` | La segunda copia se quedaba con la frase antigua; un fallo a medias podía dejar a la sesión sin poder guardar | Cambia también la de la segunda copia si está conectada; las copias locales se actualizan en cuanto existe la clave nueva | Sin prueba automática |
+| Segunda copia al cerrar | Con el disco sin montar, el cierre podía crear un repositorio nuevo en esa ruta del disco local | Al cerrar nunca se crea; `selftest` no hereda `mirror_path` | Sin prueba automática |
+| Snapshots | Los recuentos se tomaban después del volcado: con la aplicación escribiendo, el manifest podía no cuadrar | Recuentos antes y después; se repite el volcado hasta 3 veces; si sigue cambiando, guarda con aviso | Sin prueba automática de la repetición |
+| CI | Aserciones que pasaban sin comprobar (un error al listar contaba como 0 snapshots) | Fallan si el comando falla; se exige el mensaje de guardado final y `/tmp` limpio tras cada cierre | — |
+
+La misma revisión corrigió la documentación donde no coincidía con el código
+(instalación manual sin verificar en el README, tipos de snapshot, mensajes
+citados, qué cubre `selftest`). Dos precisiones sobre tandas anteriores: de la
+segunda copia, el CI comprueba que una segunda ejecución sobre la copia ya
+creada termina bien, no que sea incremental; y pCloud, el llavero y el apagado
+del equipo no los cubre `selftest` (almacén desechable, sin llavero).
+
 ## Sigue pendiente
 
 1. **Validar en TU máquina** (el CI no es un escritorio): `flowsint-desk
-   selftest` (incluye ya el enricher y los abusos al socket); apagar el equipo
-   con una sesión abierta; pCloud y llavero reales.
+   selftest` (incluye ya el enricher y los abusos al socket). Apagar el equipo
+   con una sesión abierta, pCloud y el llavero reales no los cubre `selftest`:
+   solo el uso real.
 2. Los nombres de paquete de Debian que sugiere `doctor` (uidmap, rootlesskit,
    slirp4netns, fuse-overlayfs, docker.io, docker-compose) no se han probado en
    una Debian 13.

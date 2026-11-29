@@ -27,6 +27,26 @@
 7. Las señales se registran al entrar en `up` y `session.json` existe desde el
    principio con fase `arrancando`.
 
+## Actualización 2026-11-29
+
+- **SIGHUP es una orden de cierre.** Cerrar la ventana de la terminal o perder
+  la conexión ssh mataba `up` con lo que hubiera sin guardar; ahora guarda y
+  cierra, como Ctrl+C. SIGPIPE se ignora: con la salida en una tubería, que el
+  otro extremo muera no interrumpe el cierre.
+- **Insistir solo cuenta después del aviso.** Las órdenes de cierre que llegan
+  mientras se intenta el snapshot final se descartan: un segundo Ctrl+C
+  impaciente ya no cierra sin guardar. Un snapshot bueno posterior anula el
+  plazo de `closeGrace`.
+- Tras un snapshot final fallido, el inhibidor de apagado solo se suelta si el
+  cierre venía de un apagado real del equipo; si no, la sesión sigue y un
+  apagado posterior aún debe avisar.
+- **Bloqueo desaparecido**: si el fichero de bloqueo ya no existe, se vuelve a
+  tomar (`lock.Reclaim`) en vez de dejar de guardar. Si lo tiene otro equipo o
+  no se puede leer, no se guarda.
+- Los restos de una sesión muerta pierden lo que tengan en claro (frase,
+  secretos, volcados) en cuanto empieza el siguiente `up` o `down`; el estado
+  del motor se barre después de cargar las imágenes.
+
 ## Consecuencias
 
 - Cerrar puede "no funcionar" a la primera. Es lo que se quiere: la alternativa
@@ -40,7 +60,10 @@
 
 CI real, ambos motores: almacén inaccesible al cerrar (`down` avisa, la sesión
 sigue viva, al recuperarlo se guarda y cierra), `kill -9` + `down`, `kill -9` +
-`up`. Cancelación con Ctrl+C durante el arranque: solo con dobles.
+`up`; y cierre por SIGHUP (guarda el snapshot final y cierra). Cancelación con
+Ctrl+C durante el arranque: solo con dobles. Las órdenes de cierre encoladas
+durante el snapshot final y la recuperación del bloqueo en una sesión viva no
+están en el CI real (`lock.Reclaim` tiene test unitario).
 
 ## Referencias
 

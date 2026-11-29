@@ -31,6 +31,43 @@ Lo que se monta en `api` y `celery` es un socket que atiende la propia CLI
   sistema delega los controladores de cgroup, tope de memoria y de procesos.
 - Clave `docker_socket`: `filtrado` (por defecto), `directo`, `no`.
 
+## Actualización 2026-11-29
+
+La revisión previa al merge encontró que el filtro **se podía saltar**: la
+validación y la reescritura del create leían el JSON de forma distinta. El
+decodificador de Go casa los campos sin distinguir mayúsculas y, con claves
+repetidas, se queda con la última; un cuerpo con `HostConfig` y además
+`HOSTCONFIG` (o con la clave repetida) hacía que se validase una cosa y al
+motor le llegase otra. Corregido, con tests de regresión
+(`TestCreateRechazaClavesAmbiguas`, `TestHardenSoloReenviaLoPermitidoYTopaLimites`,
+`TestOldAPI`). **No se ha reproducido el salto contra un motor real**, ni antes
+ni después del arreglo.
+
+Regla que queda: **el proxy valida exactamente los bytes que va a leer el
+motor.**
+
+- El cuerpo del create se rechaza si tiene, a cualquier nivel, claves
+  repetidas o iguales salvo por mayúsculas, o si `HostConfig` /
+  `NetworkingConfig` vienen escritas de otra forma.
+- Al motor solo se le reenvían las claves de `HostConfig` de la lista
+  permitida (más las que fuerza el proxy), y el cuerpo ya reescrito **se
+  valida otra vez** antes de enviarlo.
+- Los topes de memoria y de procesos son **máximos**: el contenedor puede pedir
+  menos; cero, negativo o más se rebaja al tope. Antes solo se ponían si el
+  create no traía ninguno.
+- `LogConfig`: solo controladores a fichero (`json-file`, `k8s-file`, `none`).
+  Ni el diario del sistema (disco, en claro) ni un servidor de fuera.
+- `MaskedPaths` y `ReadonlyPaths` salen de la lista permitida.
+- En cualquier petición que no sea el create **no se reenvía cuerpo**.
+- Se rechazan las versiones de la API anteriores a la 1.24.
+- Las rutas denegadas se registran entrecomilladas (no pueden colar secuencias
+  de escape en la terminal de `up`).
+
+Fuera del proxy, en la misma revisión: Podman se niega a actuar si no está
+usando el almacén de la sesión (`podmanScoped`), para que un `rm -a` no pueda
+caer sobre el Podman personal del usuario; y sus logs de contenedor quedan
+limitados a 10 MB.
+
 ## Consecuencias
 
 - Un fallo en Flowsint ya no equivale a "todo lo que el usuario puede leer".
@@ -56,7 +93,8 @@ Lo que se monta en `api` y `celery` es un socket que atiende la propia CLI
 Tests contra un daemon simulado con HTTP real. En el CI, con ambos motores y
 software real: subfinder lanza su contenedor, y montar `/etc`, publicar un
 puerto y un contenedor privilegiado salen denegados por el proxy. La red del
-stack y las rutas con trucos, solo en test unitario.
+stack, las rutas con trucos y las claves repetidas o con otras mayúsculas, solo
+en test unitario.
 
 ## Referencias
 

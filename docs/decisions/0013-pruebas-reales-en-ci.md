@@ -16,7 +16,7 @@ Tres niveles, todos en cada push:
 2. **Comprobación por distribución** en contenedores reales de Arch, Debian 13
    y Fedora.
 3. **Ciclo completo real** con Docker rootless y con Podman: el asistente
-   `setup` en un equipo nuevo, `selftest` incluida, seis casos de fallo y, al
+   `setup` en un equipo nuevo, `selftest` incluida, siete casos de fallo y, al
    final, la exigencia de que no quede nada en `/tmp` ni ningún proceso del
    motor vivo.
 
@@ -36,6 +36,17 @@ la prueba en su máquina, que es donde están las cosas que el CI no tiene.
 - Los comandos de consulta dejaban un directorio vacío en `/tmp`.
 
 Ninguna de las seis aparecía en los tests con dobles.
+
+## Actualización 2026-11-29
+
+Los casos de fallo eran seis; son siete desde que se añadió el 4b (cerrar la
+terminal, SIGHUP → guarda y cierra). En la misma revisión se endurecieron las
+aserciones de `ci/e2e.sh`: si no se pueden listar los snapshots la prueba
+falla (antes un error contaba como cero), se exige el mensaje de guardado
+final, que `status` muestre la segunda copia y que no quede nada en `/tmp`
+tras cada cierre. `selftest` usa un almacén desechable, sin llavero y sin
+apagar nada: pCloud, el llavero y el apagado del equipo solo se validan con el
+uso real.
 
 ## Consecuencias
 

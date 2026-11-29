@@ -137,9 +137,14 @@ nothing else needs them.
 - **`podman-docker` must never be suggested**: it replaces `/usr/bin/docker` and
   conflicts with a real Docker install, which this machine uses for other work.
 - **Never call `podman system reset` or `podman system migrate`**: with a wrong
-  configuration they act on the user's default store.
-- Snapshots are engine-independent: a vault written under one engine restores
-  under the other. Image digests are compared ignoring the `docker.io/` prefix.
+  configuration they act on the user's default store. For the same reason the
+  CLI refuses to act unless Podman reports the session's own store
+  (`podmanScoped`).
+- Snapshots are engine-independent by design (the dumps do not depend on the
+  engine), so a vault written under one engine should restore under the other;
+  that crossing is not exercised in CI. Image digests are compared ignoring the
+  `docker.io/` prefix, and `images sync`/`status` match image names across
+  engines.
 - naabu (raw-socket port scanning) was already unreliable in rootless Docker;
   Podman grants no `NET_RAW` by default, so it falls back to connect scans.
 
@@ -150,8 +155,11 @@ Podman 5.7 and Docker rootless, real Flowsint images and real restic): the full
 `setup` wizard on a fresh machine, including the smoke test — create an
 encrypted vault, start Flowsint, register a user through the API, snapshot,
 shut down, start again restoring the snapshot, log in with the same user, shut
-down. The job also asserts that afterwards nothing is left in `/tmp` and **no
-engine process is alive**. Both engines pass.
+down. The smoke test also has a real enricher (subfinder) launch a sibling
+container through the filtering proxy, and checks that mounting a host
+directory, publishing a port and a privileged container are denied. The job
+also asserts that afterwards nothing is left in `/tmp` and **no engine process
+is alive**. Both engines pass.
 
 Running it for real found, and fixed, things the simulation could not:
 
@@ -167,12 +175,12 @@ Running it for real found, and fixed, things the simulation could not:
 
 **Not yet exercised anywhere:**
 
-- An enricher launching a sibling container through the filtering proxy, on
-  either engine.
 - Podman 6.x (Arch/CachyOS, Fedora 45) and Podman 5.4 (Debian 13): CI ran 5.7.
 - SELinux enforcing on Fedora.
 - A real desktop session on the owner's two machines, with pCloud and the
-  keyring. `flowsint-desk selftest` is the first thing to run there.
+  keyring. `flowsint-desk selftest` is the first thing to run there, but it
+  uses a throwaway vault and no keyring: pCloud, the keyring and system
+  shutdown are only validated by real use.
 
 ## References
 
