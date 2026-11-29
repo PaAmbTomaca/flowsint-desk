@@ -90,7 +90,7 @@ func write(vault string, l *Lock) error {
 }
 
 // Acquire toma el bloqueo. Falla si hay un bloqueo de OTRO equipo, sea con
-// latido reciente (espera) o caducado (sugiere unlock --force).
+// latido reciente (espera) o caducado (sugiere unlock).
 func Acquire(vault, host string, pid int, bootID string) error {
 	if old, err := Read(vault); err == nil && !IsLocal(old, host) {
 		quien := "host=" + old.Host
@@ -103,7 +103,7 @@ func Acquire(vault, host string, pid int, bootID string) error {
 			return fmt.Errorf("almacén bloqueado por otro equipo: %s pid=%d latido hace %s — espera o `flowsint-desk unlock --force`",
 				quien, old.PID, edad)
 		}
-		return fmt.Errorf("hay un bloqueo CADUCADO de otro equipo (%s, latido hace %s) — usa `flowsint-desk unlock --force`", quien, edad)
+		return fmt.Errorf("hay un bloqueo CADUCADO de otro equipo (%s, latido hace %s) — si ese equipo ya no tiene la sesión abierta: `flowsint-desk unlock`", quien, edad)
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	return write(vault, &Lock{
