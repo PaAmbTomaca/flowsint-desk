@@ -140,9 +140,10 @@ func parsePGCounts(out string) (map[string]int, error) {
 }
 
 func neo4jShell(dockerEnv []string, cypher string, failFast bool) (string, error) {
-	// el user/pass salen del env del contenedor (NEO4J_AUTH), nunca de argv del host
+	// user/pass salen del env del contenedor (NEO4J_AUTH) y se pasan a
+	// cypher-shell por ENTORNO: con -p quedarían en su argv, visible en /proc
 	args := []string{"exec", "flowsint-desk-neo4j", "sh", "-c",
-		`cypher-shell --format plain -u "${NEO4J_AUTH%%/*}" -p "${NEO4J_AUTH#*/}" ` +
+		`NEO4J_USERNAME="${NEO4J_AUTH%%/*}" NEO4J_PASSWORD="${NEO4J_AUTH#*/}" cypher-shell --format plain ` +
 			map[bool]string{true: "--fail-fast ", false: ""}[failFast] +
 			fmt.Sprintf("%q", cypher)}
 	return dock.Output(dockerEnv, "docker", args...)
@@ -162,7 +163,7 @@ func neo4jExport(dockerEnv []string, runDir, staging string) error {
 		return err
 	}
 	out, err := dock.Run(dockerEnv, "docker", "exec", "flowsint-desk-neo4j", "sh", "-c",
-		`cypher-shell --fail-fast -u "${NEO4J_AUTH%%/*}" -p "${NEO4J_AUTH#*/}" -f /var/lib/neo4j/import/call-export.cypher`)
+		`NEO4J_USERNAME="${NEO4J_AUTH%%/*}" NEO4J_PASSWORD="${NEO4J_AUTH#*/}" cypher-shell --fail-fast -f /var/lib/neo4j/import/call-export.cypher`)
 	if err != nil {
 		return fmt.Errorf("apoc export: %v: %.300s", err, out)
 	}
@@ -420,7 +421,7 @@ func RestoreInto(dockerEnv []string, runDir, restoreDir string) error {
 			return err
 		}
 		if out, err := dock.Run(dockerEnv, "docker", "exec", "flowsint-desk-neo4j", "sh", "-c",
-			`cypher-shell --fail-fast -u "${NEO4J_AUTH%%/*}" -p "${NEO4J_AUTH#*/}" -f /var/lib/neo4j/import/neo4j-restore.cypher`); err != nil {
+			`NEO4J_USERNAME="${NEO4J_AUTH%%/*}" NEO4J_PASSWORD="${NEO4J_AUTH#*/}" cypher-shell --fail-fast -f /var/lib/neo4j/import/neo4j-restore.cypher`); err != nil {
 			return fmt.Errorf("restaurando neo4j: %v: %.300s", err, out)
 		}
 	}
@@ -446,7 +447,7 @@ func RestoreInto(dockerEnv []string, runDir, restoreDir string) error {
 			return err
 		}
 		if out, err := dock.Run(dockerEnv, "docker", "exec", "flowsint-desk-neo4j", "sh", "-c",
-			`cypher-shell --fail-fast -u "${NEO4J_AUTH%%/*}" -p "${NEO4J_AUTH#*/}" -f /var/lib/neo4j/import/`+e.Name()); err != nil {
+			`NEO4J_USERNAME="${NEO4J_AUTH%%/*}" NEO4J_PASSWORD="${NEO4J_AUTH#*/}" cypher-shell --fail-fast -f /var/lib/neo4j/import/`+e.Name()); err != nil {
 			return fmt.Errorf("migración neo4j %s: %v: %.300s", e.Name(), err, out)
 		}
 		_ = os.Remove(tmp)

@@ -259,7 +259,8 @@ func podmanSpec(name, runDir string, v map[string]string) (svcSpec, bool) {
 		"DOCKER_HOST=unix:///var/run/docker.sock",
 	}
 	sockMount := []string{"-v", v["DESK_SOCK"] + ":/var/run/docker.sock"}
-	const neoAuth = `-u "${NEO4J_AUTH%%/*}" -p "${NEO4J_AUTH#*/}"`
+	// por entorno, no con -u/-p: en argv se vería en /proc
+	const neoAuth = `NEO4J_USERNAME="${NEO4J_AUTH%%/*}" NEO4J_PASSWORD="${NEO4J_AUTH#*/}"`
 	switch name {
 	case "postgres":
 		return svcSpec{
@@ -291,7 +292,7 @@ func podmanSpec(name, runDir string, v map[string]string) (svcSpec, bool) {
 			args: []string{"-v", "flowsint-desk_neo4j_data:/data", "-v", "flowsint-desk_neo4j_logs:/logs",
 				"-v", filepath.Join(runDir, "neo4j-import") + ":/var/lib/neo4j/import",
 				"-v", "flowsint-desk_neo4j_plugins:/plugins"},
-			probe:   []string{"sh", "-c", "cypher-shell " + neoAuth + " 'RETURN 1'"},
+			probe:   []string{"sh", "-c", neoAuth + " cypher-shell 'RETURN 1'"},
 			timeout: 5 * time.Minute,
 			binds:   true,
 			caps:    capsDB,

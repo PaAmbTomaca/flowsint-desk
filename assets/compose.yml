@@ -76,7 +76,7 @@ services:
     networks: [desk]
     healthcheck:
       # user/pass se toman del env del contenedor (NEO4J_AUTH), nunca interpolados aquí
-      test: ["CMD-SHELL", "cypher-shell -u \"$${NEO4J_AUTH%%/*}\" -p \"$${NEO4J_AUTH#*/}\" 'RETURN 1'"]
+      test: ["CMD-SHELL", "NEO4J_USERNAME=\"$${NEO4J_AUTH%%/*}\" NEO4J_PASSWORD=\"$${NEO4J_AUTH#*/}\" cypher-shell 'RETURN 1'"]
       interval: 10s
       timeout: 20s
       retries: 12
