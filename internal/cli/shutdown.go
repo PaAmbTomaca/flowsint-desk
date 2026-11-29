@@ -77,6 +77,9 @@ func legacyInhibit() (release func(), err error) {
 	c := exec.Command("systemd-inhibit", "--what=shutdown", "--mode=delay",
 		"--who=flowsint-desk", "--why=sesión flowsint-desk activa (snapshot final al apagar)",
 		"sleep", "infinity")
+	// si `up` muere de golpe, el inhibidor no debe quedarse retrasando todos
+	// los apagados siguientes
+	c.SysProcAttr = &syscall.SysProcAttr{Pdeathsig: syscall.SIGTERM}
 	if err := c.Start(); err != nil {
 		return nil, err
 	}
