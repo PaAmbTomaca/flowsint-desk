@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -245,7 +246,7 @@ func doctorChecks(cfg *config.Config, username string) []*doctorCheck {
 				n, _ := strconv.Atoi(strings.TrimSpace(string(b)))
 				return n > 0, strings.TrimSpace(string(b))
 			},
-			fix: "sudo sysctl -w user.max_user_namespaces=100000 (persistente: /etc/sysctl.d/99-flowint-desk.conf)"},
+			fix: "sudo sysctl -w user.max_user_namespaces=100000 (persistente: /etc/sysctl.d/99-flowsint-desk.conf)"},
 		{name: "kernel ≥ 5.11 (rootless docker moderno)", warn: true,
 			run: func() (bool, string) {
 				rel := kernelRelease()
@@ -674,6 +675,11 @@ func archPkgFilename(js []byte, name string) (string, error) {
 // extrae el binario a ~/.local/bin. Sin gpgv o sin llavero se niega: instalar
 // un binario sin verificar no compensa cuando `pacman -S` lo hace bien.
 func autoArchBin(bin string) func() (string, error) {
+	if runtime.GOARCH != "amd64" {
+		return func() (string, error) {
+			return "", fmt.Errorf("la descarga automática de %s solo existe para x86_64: instálalo con el gestor de paquetes", bin)
+		}
+	}
 	return func() (string, error) {
 		pkg, ok := archBinPkgs[bin]
 		if !ok {
@@ -847,7 +853,8 @@ func autoDockerdScript() (string, error) {
 
 func autoRestic() (string, error) {
 	const ver = "0.19.1"
-	const file = "restic_" + ver + "_linux_amd64.bz2"
+	// restic publica el binario para cada arquitectura con este mismo nombre
+	file := "restic_" + ver + "_linux_" + runtime.GOARCH + ".bz2"
 	base := "https://github.com/restic/restic/releases/download/v" + ver + "/"
 	bz, err := httpGet(base + file)
 	if err != nil {
