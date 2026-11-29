@@ -153,6 +153,9 @@ func runSelftest() error {
 	vault, cfgDir := filepath.Join(base, "vault"), filepath.Join(base, "config")
 	tc := *real
 	tc.VaultPath, tc.Path, tc.LastForget = vault, filepath.Join(cfgDir, "config.toml"), ""
+	// nada del almacén real: sin esto, al cerrar la prueba se intentaría
+	// actualizar la segunda copia DE VERDAD con el almacén de pruebas
+	tc.MirrorPath, tc.LastMirror, tc.LastVerify = "", "", ""
 	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
 		return err
 	}
