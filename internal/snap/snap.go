@@ -249,12 +249,6 @@ func Build(dockerEnv []string, runDir, staging string, digests map[string]string
 	if err := os.MkdirAll(staging, 0o700); err != nil {
 		return nil, err
 	}
-	if err := pgDump(dockerEnv, staging); err != nil {
-		return nil, err
-	}
-	if err := neo4jExport(dockerEnv, runDir, staging); err != nil {
-		return nil, err
-	}
 	// secretos
 	secB, err := os.ReadFile(filepath.Join(runDir, "secrets.env"))
 	if err != nil {
@@ -263,14 +257,47 @@ func Build(dockerEnv []string, runDir, staging string, digests map[string]string
 	if err := os.WriteFile(filepath.Join(staging, "secrets.env"), secB, 0o600); err != nil {
 		return nil, err
 	}
-	// recuentos
-	pg, err := pgCounts(dockerEnv)
-	if err != nil {
-		return nil, err
+	// Volcados y recuentos. La aplicación sigue viva mientras se guarda: si
+	// escribe entre el volcado y el recuento, el manifest no cuadra con el
+	// volcado y ese snapshot NO pasaría la verificación al restaurarlo. Se
+	// cuenta antes y después; si algo cambió, se repite el volcado.
+	var (
+		pg             map[string]int
+		nd, rl         map[string]int
+		tn, tr         int
+		estable        bool
+		intentosBuild  = 3
+		esperaReintent = 2 * time.Second
+	)
+	for i := 1; i <= intentosBuild && !estable; i++ {
+		pg0, err := pgCounts(dockerEnv)
+		if err != nil {
+			return nil, err
+		}
+		nd0, rl0, tn0, tr0, err := neo4jCounts(dockerEnv)
+		if err != nil {
+			return nil, err
+		}
+		if err := pgDump(dockerEnv, staging); err != nil {
+			return nil, err
+		}
+		if err := neo4jExport(dockerEnv, runDir, staging); err != nil {
+			return nil, err
+		}
+		if pg, err = pgCounts(dockerEnv); err != nil {
+			return nil, err
+		}
+		if nd, rl, tn, tr, err = neo4jCounts(dockerEnv); err != nil {
+			return nil, err
+		}
+		estable = mapsEqual(pg0, pg) && mapsEqual(nd0, nd) && mapsEqual(rl0, rl) && tn0 == tn && tr0 == tr
+		if !estable && i < intentosBuild {
+			time.Sleep(esperaReintent)
+		}
 	}
-	nd, rl, tn, tr, err := neo4jCounts(dockerEnv)
-	if err != nil {
-		return nil, err
+	if !estable {
+		fmt.Fprintln(os.Stderr, "aviso: los datos han cambiado mientras se guardaban (¿un escaneo en marcha?). El snapshot se guarda igual, "+
+			"pero puede no pasar la verificación al restaurarlo: cuando termine la actividad, haz otro con `flowsint-desk backup`.")
 	}
 	host, _ := os.Hostname()
 	boot, _ := run.BootID()
