@@ -50,7 +50,13 @@ siguiente "up", y suelta el bloqueo del almacén.`,
 		deadline := time.Now().Add(5 * time.Minute)
 		for time.Now().Before(deadline) {
 			if !sess.Alive() {
-				fmt.Println("✔ sesión cerrada ordenadamente")
+				if !marcaPrevia.IsZero() && time.Since(marcaPrevia) < closeGrace+5*time.Minute && fileExistsAfter(finalFailedMarker(runDir), marcaPrevia) {
+					fmt.Println("⚠ sesión cerrada SIN guardar: el snapshot final volvió a fallar")
+				} else if !marcaPrevia.IsZero() && time.Since(marcaPrevia) < closeGrace {
+					fmt.Println("✔ sesión cerrada (mira la salida de `up`: si el snapshot final volvió a fallar, se cerró SIN guardar lo último)")
+				} else {
+					fmt.Println("✔ sesión cerrada ordenadamente")
+				}
 				return nil
 			}
 			if st, err := os.Stat(finalFailedMarker(runDir)); err == nil && st.ModTime().After(marcaPrevia) {
@@ -61,6 +67,11 @@ siguiente "up", y suelta el bloqueo del almacén.`,
 		}
 		return fmt.Errorf("el pid %d sigue vivo tras 5 min: mira la salida de `up` (¿snapshot final todavía en curso?)", sess.PID)
 	},
+}
+
+func fileExistsAfter(path string, t time.Time) bool {
+	st, err := os.Stat(path)
+	return err == nil && st.ModTime().After(t)
 }
 
 // cleanDead desmonta los restos de una sesión que ya no tiene proceso `up`
@@ -76,6 +87,12 @@ func cleanDead(runDir string, sess *session.Session) error {
 	if sess == nil && sockErr != nil && pidErr != nil {
 		fmt.Println("· no hay ninguna sesión viva (nada que cerrar)")
 		return nil
+	}
+	// restos apartados por un `up` que no llegó a barrerlos: fuera lo que esté en claro
+	if g, _ := filepath.Glob("/tmp/flowsint-desk-*.stale"); len(g) > 0 {
+		for _, s := range g {
+			scrubStale(s)
+		}
 	}
 	fmt.Println("· la sesión anterior murió sin cerrar (kill -9 / cuelgue): se desmonta lo que dejó en RAM")
 	fmt.Println("  (lo trabajado después de su último snapshot no se puede recuperar; el próximo `up` restaura ese snapshot)")
